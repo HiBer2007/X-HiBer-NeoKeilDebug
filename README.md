@@ -104,6 +104,13 @@ stdio 或 `POST /mcp` 均可，工具：
  "params":{"name":"debug_var","arguments":{"expr":"chassis_balance","depth":2}}}
 ```
 
+## 硬件实测
+
+在 STM32F407ZGT6 + ST-Link V3 上验证过 OpenOCD 与官方 ST-LINK_gdbserver 两条链路
+（断点、单步、结构体/类成员树、实例查询、寄存器、内存），细节见
+[docs/hardware-test.md](docs/hardware-test.md)，测试固件在
+[tests/board_f407zg](tests/board_f407zg/)。
+
 ## 测试
 
 ```powershell

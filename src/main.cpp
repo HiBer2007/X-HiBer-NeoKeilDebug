@@ -75,7 +75,7 @@ int main(int argc, char** argv)
         const std::string a = argv[i];
         if (a == "--version" || a == "-V")
         {
-            std::printf("xh-neokeil-debug 0.1.0\n");
+            std::printf("xh-neokeil-debug 0.1.1\n");
             return 0;
         }
         if (a == "--help" || a == "-h")

@@ -27,12 +27,14 @@ Copy-Item (Join-Path $root "src\web\*") $media -Force
 Copy-Item $exe (Join-Path $bin "neokeil-debug.exe") -Force
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $ext "LICENSE") -Force
 
-Write-Host "[3/3] packaging vsix..."
+$version = (Get-Content (Join-Path $ext "package.json") | ConvertFrom-Json).version
+$vsix = Join-Path $root ("dist\xh-neokeil-debug-{0}.vsix" -f $version)
+Write-Host "[3/3] packaging vsix $version..."
 Push-Location $ext
 try {
-    npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository -o (Join-Path $root "dist\xh-neokeil-debug-0.1.0.vsix")
+    npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository -o $vsix
 } finally {
     Pop-Location
 }
 
-Get-Item (Join-Path $root "dist\xh-neokeil-debug-0.1.0.vsix") | Select-Object FullName, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}
+Get-Item $vsix | Select-Object FullName, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}

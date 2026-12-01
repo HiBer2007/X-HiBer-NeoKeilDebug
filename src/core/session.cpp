@@ -1,6 +1,7 @@
 #include "session.hpp"
 
 #include <chrono>
+#include <functional>
 #include <cstdio>
 #include <cstring>
 
@@ -76,7 +77,11 @@ bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
     {
         if (server_cmd.empty())
         {
-            server_cmd = "openocd -f interface/stlink.cfg -f target/stm32f4x.cfg";
+            /* 4444/6666 可能被 Windows 动态端口排除（如 Hyper-V 预留），
+             * 默认关掉 telnet/tcl，只保留 GDB 端口 */
+            server_cmd =
+                "openocd -f interface/stlink.cfg -f target/stm32f4x.cfg "
+                "-c \"telnet_port disabled\" -c \"tcl_port disabled\" -c \"gdb_port 3333\"";
         }
         if (target.empty()) target = "extended-remote localhost:3333";
     }
@@ -156,14 +161,15 @@ bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
         MiRecord r;
         std::string cerr;
         bool connected = false;
-        for (int attempt = 0; attempt < 50; ++attempt)
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline)
         {
-            if (exec("-target-select " + target, &r, &cerr, 2000))
+            if (exec("-target-select " + target, &r, &cerr, 1500))
             {
                 connected = true;
                 break;
             }
-            sleep_ms(100);
+            sleep_ms(200);
         }
         if (!connected)
         {
@@ -485,65 +491,64 @@ Json DebugSession::var_tree(const std::string& expr, int depth)
     node["value"] = (value_v != nullptr) ? value_v->as_string() : "";
     node["children"] = Json::Array();
 
+    /* GDB 对 C++ 结构体/类会插入 public/protected/private 伪节点；
+     * 这里把它当透明节点展开，让成员直接出现在父层。 */
+    std::function<void(const std::string&, int, Json&, int)> list_children =
+        [&](const std::string& var_name, int depth_left, Json& out, int count_limit) {
+            MiRecord cr;
+            std::string cerr;
+            if (!exec("-var-list-children --all-values " + var_name, &cr, &cerr, 5000))
+            {
+                return;
+            }
+            const MiValue* children = cr.payload.find("children");
+            if (children == nullptr || !children->is_list())
+            {
+                return;
+            }
+            int count = 0;
+            for (const auto& child_wrap : children->list)
+            {
+                const MiValue* child = child_wrap.find("child");
+                if (child == nullptr) continue;
+                const MiValue* cname = child->find("name");
+                const MiValue* cexp = child->find("exp");
+                const MiValue* ctype = child->find("type");
+                const MiValue* cval = child->find("value");
+                const MiValue* cnum = child->find("numchild");
+
+                const std::string exp =
+                    (cexp != nullptr) ? cexp->as_string()
+                                      : ((cname != nullptr) ? cname->as_string() : "");
+
+                const bool access_node = (exp == "public") || (exp == "protected") ||
+                                         (exp == "private");
+                if (access_node && (depth_left >= 1) && (cname != nullptr))
+                {
+                    list_children(cname->as_string(), depth_left - 1, out, count_limit);
+                    continue;
+                }
+
+                Json c = Json::Object();
+                c["name"] = exp;
+                c["type"] = (ctype != nullptr) ? ctype->as_string() : "";
+                c["value"] = (cval != nullptr) ? cval->as_string() : "";
+                c["children"] = Json::Array();
+
+                const bool has_more =
+                    (cnum != nullptr) && (cnum->as_string() != "0") && (cname != nullptr);
+                if ((depth_left > 1) && has_more)
+                {
+                    list_children(cname->as_string(), depth_left - 1, c["children"], 128);
+                }
+                out.push_back(c);
+                if (++count >= count_limit) break;
+            }
+        };
+
     if ((numchild_v != nullptr) && (numchild_v->as_string() != "0"))
     {
-        MiRecord cr;
-        if (gdb_ != nullptr && exec("-var-list-children --all-values " + var, &cr, &err))
-        {
-            const MiValue* children = cr.payload.find("children");
-            if (children != nullptr && children->is_list())
-            {
-                int count = 0;
-                for (const auto& child_wrap : children->list)
-                {
-                    const MiValue* child = child_wrap.find("child");
-                    if (child == nullptr) continue;
-                    const MiValue* cname = child->find("name");
-                    const MiValue* cexp = child->find("exp");
-                    const MiValue* ctype = child->find("type");
-                    const MiValue* cval = child->find("value");
-                    const MiValue* cnum = child->find("numchild");
-
-                    Json c = Json::Object();
-                    c["name"] = (cexp != nullptr) ? cexp->as_string()
-                                                  : ((cname != nullptr) ? cname->as_string() : "");
-                    c["type"] = (ctype != nullptr) ? ctype->as_string() : "";
-                    c["value"] = (cval != nullptr) ? cval->as_string() : "";
-                    c["children"] = Json::Array();
-
-                    if ((depth > 1) && (cnum != nullptr) && (cnum->as_string() != "0") &&
-                        (cname != nullptr) && (count < 64))
-                    {
-                        MiRecord gr;
-                        if (exec("-var-list-children --all-values " + cname->as_string(), &gr, &err))
-                        {
-                            const MiValue* gchildren = gr.payload.find("children");
-                            if (gchildren != nullptr && gchildren->is_list())
-                            {
-                                for (const auto& gw : gchildren->list)
-                                {
-                                    const MiValue* g = gw.find("child");
-                                    if (g == nullptr) continue;
-                                    const MiValue* gexp = g->find("exp");
-                                    const MiValue* gtype = g->find("type");
-                                    const MiValue* gval = g->find("value");
-                                    Json gj = Json::Object();
-                                    gj["name"] = (gexp != nullptr) ? gexp->as_string() : "";
-                                    gj["type"] = (gtype != nullptr) ? gtype->as_string() : "";
-                                    gj["value"] = (gval != nullptr) ? gval->as_string() : "";
-                                    gj["children"] = Json::Array();
-                                    c["children"].push_back(gj);
-                                    if (++count >= 64) break;
-                                }
-                            }
-                        }
-                    }
-                    node["children"].push_back(c);
-                    ++count;
-                    if (count >= 64) break;
-                }
-            }
-        }
+        list_children(var, depth, node["children"], 128);
     }
 
     if (gdb_ != nullptr && !var.empty())
@@ -554,7 +559,6 @@ Json DebugSession::var_tree(const std::string& expr, int depth)
     }
     return ok(node);
 }
-
 Json DebugSession::registers()
 {
     MiRecord names;
