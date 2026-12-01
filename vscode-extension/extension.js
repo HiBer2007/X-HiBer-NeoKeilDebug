@@ -49,6 +49,7 @@ function startBackend(context) {
     args.push("--port", String(port || 0));
 
     output().appendLine("[start] " + exe + " " + args.join(" "));
+    output().appendLine("[start] elf=" + (elf || "-") + " mode=" + (mode || "-") + " port=" + port);
     backend = spawn(exe, args, { stdio: ["ignore", "pipe", "pipe"] });
 
     let buffer = "";
@@ -144,6 +145,8 @@ function stopBackend() {
 }
 
 function activate(context) {
+  // 激活时就创建输出通道，使其出现在“输出”下拉列表（NeoKeil Debug）
+  output().appendLine("[activate] X-HiBer NeoKeil Debug " + context.extension.packageJSON.version + " 已激活");
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   statusItem.command = "xhNeoKeil.open";
   statusItem.text = "$(circle-slash) NeoKeil";
@@ -168,7 +171,11 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("xhNeoKeil.stop", () => {
       stopBackend();
+      output().appendLine("[stop] 后端已停止");
       vscode.window.showInformationMessage("NeoKeil: 后端已停止");
+    }),
+    vscode.commands.registerCommand("xhNeoKeil.showOutput", () => {
+      output().show(true);
     })
   );
 }

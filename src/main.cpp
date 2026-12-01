@@ -1,6 +1,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,7 +46,7 @@ void print_usage()
         "  --port <n>            HTTP port (0 = auto, default 7890)\n"
         "  --no-start            do not auto-start the session\n"
         "  --no-reset            do not reset/halt after connect\n"
-        "  --mcp-stdio           also serve MCP over stdin/stdout\n"
+        "  --mcp-stdio           also serve MCP over stdin/stdout\n  --hide-console        hide the console window (used by the desktop app sidecar)\n"
         "  --open                open the UI in the default browser\n"
         "  --version             show version\n"
         "  --help                show this help\n");
@@ -69,13 +73,14 @@ int main(int argc, char** argv)
     bool auto_start = true;
     bool mcp_stdio = false;
     bool open_ui = false;
+    bool hide_console = false;
 
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
         if (a == "--version" || a == "-V")
         {
-            std::printf("xh-neokeil-debug 0.1.1\n");
+            std::printf("xh-neokeil-debug 0.1.2\n");
             return 0;
         }
         if (a == "--help" || a == "-h")
@@ -93,8 +98,20 @@ int main(int argc, char** argv)
         else if (a == "--no-start") auto_start = false;
         else if (a == "--no-reset") cfg.reset_on_connect = false;
         else if (a == "--mcp-stdio") mcp_stdio = true;
+        else if (a == "--hide-console") hide_console = true;
         else if (a == "--open") open_ui = true;
     }
+
+#ifdef _WIN32
+    if (hide_console)
+    {
+        HWND console = GetConsoleWindow();
+        if (console != nullptr)
+        {
+            ShowWindow(console, SW_HIDE);
+        }
+    }
+#endif
 
     DebugSession session;
     Api api(&session);
