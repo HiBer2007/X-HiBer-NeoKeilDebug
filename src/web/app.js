@@ -6,17 +6,21 @@
   if (new URLSearchParams(location.search).get("theme") === "dark") {
     document.documentElement.classList.add("dark");
   }
-  const LS_KEY = "xh.neokeil.settings.v1";
+  const LS_KEY = "xh.neokeil.settings.v2";
   // 独立网页版为空；VS Code 插件里由扩展注入后端地址
   const API_BASE = window.XH_DEBUG_API || "";
 
   const S = {
     status: {},
     watches: [],
+    watchVals: {},
+    changed: {},
+    readonly: {},
     breakpoints: [],
     instances: [],
     busy: false,
     lastError: "",
+    rate: 500,
   };
 
   // ------------------------------------------------------------- RPC helpers
@@ -60,7 +64,10 @@
     $("set-server").value = s.server || "";
     $("set-target").value = s.target || "";
     $("set-reset").checked = s.reset !== false;
-    S.watches = Array.isArray(s.watches) ? s.watches : [];
+    if (Array.isArray(s.watches)) S.watches = s.watches;
+    if (s.readonly && typeof s.readonly === "object") S.readonly = s.readonly;
+    S.rate = Number(s.rate) > 0 ? Number(s.rate) : 500;
+    if ($("set-rate")) $("set-rate").value = String(S.rate);
   }
 
   function saveSettings() {
@@ -72,14 +79,30 @@
       target: $("set-target").value.trim(),
       reset: $("set-reset").checked,
       watches: S.watches,
+      readonly: S.readonly,
+      rate: S.rate,
     };
     localStorage.setItem(LS_KEY, JSON.stringify(s));
+  }
+
+  // 监视列表持久化（后端存盘，换端口/换应用也能恢复）
+  async function loadWatchesFromBackend() {
+    const r = await rpc("watches_get");
+    if (r && r.ok && r.data && Array.isArray(r.data.items)) {
+      S.watches = r.data.items.slice();
+      saveSettings();
+    }
+  }
+
+  async function persistWatches() {
+    await rpc("watches_set", { items: S.watches });
+    saveSettings();
   }
 
   // ------------------------------------------------------------------ actions
   async function startSession() {
     saveSettings();
-    setMessage("connecting...");
+    setMessage("正在连接…");
     const params = {
       elf: $("set-elf").value.trim(),
       gdb: $("set-gdb").value.trim(),
@@ -89,7 +112,7 @@
       reset: $("set-reset").checked,
     };
     const r = await rpc("start", params);
-    handle(r, "connected");
+    handle(r, "已连接");
   }
 
   async function act(method, params, okMsg) {
@@ -112,56 +135,134 @@
   function renderStatus() {
     const st = S.status || {};
     const state = st.state || "disconnected";
+    const zh = {
+      disconnected: "未连接",
+      running: "运行中",
+      stopped: "已暂停",
+      exited: "已退出",
+      connected: "已连接",
+    };
     const led = $("status-led");
-    led.className = "led " + (state === "running" ? "running" : state === "stopped" ? "stopped" : state === "exited" ? "error" : "off");
-    $("state-text").textContent = state;
+    led.className =
+      "led " +
+      (state === "running" ? "running" : state === "stopped" ? "stopped" : state === "exited" ? "error" : "off");
+    $("state-text").textContent = zh[state] || state;
     $("loc-text").textContent = st.location || "";
     $("sb-elf").textContent = st.elf || "";
     if (st.error && !S.lastError) setMessage(st.error, true);
   }
 
-  function watchRow(name, type, value, level) {
+  // -------------------------------------------------------------- watch 树
+  function exprJoin(parent, child) {
+    if (!parent) return child;
+    return String(child).startsWith("[") ? parent + child : parent + "." + child;
+  }
+
+  function watchRow(name, type, value, level, expr, isRoot) {
+    const ro = S.readonly[expr] ? " ro" : "";
+    const changed = S.changed[expr] ? " changed" : "";
+    const del = isRoot ? `<span class="del" title="移除该监视">✕</span>` : "";
     return (
-      `<div class="row lvl${level}">` +
+      `<div class="row lvl${level}" data-expr="${escapeHtml(expr)}">` +
       `<span class="name">${escapeHtml(name)}</span>` +
       `<span class="type">${escapeHtml(type || "")}</span>` +
-      `<span class="value">${escapeHtml(value || "")}</span>` +
+      `<span class="value${ro}${changed}" data-expr="${escapeHtml(expr)}" ` +
+      `title="${S.readonly[expr] ? "只读变量" : "双击修改值"}">${escapeHtml(value || "")}</span>` +
+      del +
       `</div>`
     );
   }
 
-  function renderTree(node, level) {
-    let html = watchRow(node.name, node.type, node.value, level);
+  function renderTree(node, level, parentExpr) {
+    const expr = exprJoin(parentExpr, node.name);
+    let html = watchRow(node.name, node.type, node.value, level, expr, level === 0 && parentExpr === null);
     (node.children || []).forEach((c) => {
-      html += renderTree(c, Math.min(level + 1, 3));
+      html += renderTree(c, Math.min(level + 1, 3), expr);
     });
     return html;
+  }
+
+  function collectVals(node, parentExpr, out) {
+    const expr = exprJoin(parentExpr, node.name);
+    const kids = node.children || [];
+    if (!kids.length) out[expr] = node.value;
+    else kids.forEach((c) => collectVals(c, expr, out));
   }
 
   async function refreshWatch() {
     const box = $("watch-tree");
     if (!S.watches.length) {
-      box.innerHTML = '<div class="row"><span class="value">（添加表达式后在此显示）</span></div>';
+      box.innerHTML =
+        '<div class="row"><span class="value">（还没有监视表达式：输入后点“添加”，双击值可修改）</span></div>';
       return;
     }
     if (!S.status.started) return;
     let html = "";
-    for (const expr of S.watches.slice(0, 12)) {
+    const vals = {};
+    for (const expr of S.watches.slice(0, 16)) {
       const r = await rpc("var", { expr, depth: 1 });
       if (r && r.ok && r.data) {
-        html += renderTree(r.data, 0);
+        html += renderTree(r.data, 0, null);
+        collectVals(r.data, null, vals);
       } else {
-        html += watchRow(expr, "", (r && r.error) || "?", 0);
+        html += watchRow(expr, "", (r && r.error) || "?", 0, expr, true);
       }
     }
     box.innerHTML = html || '<div class="row"><span class="value">（无数据）</span></div>';
+
+    const changed = {};
+    for (const k in vals) {
+      if (S.watchVals[k] !== undefined && S.watchVals[k] !== vals[k]) changed[k] = true;
+    }
+    S.watchVals = vals;
+    S.changed = changed;
+    box.querySelectorAll(".value.changed").forEach((el) => el.classList.add("flash"));
+    setTimeout(() => box.querySelectorAll(".value.flash").forEach((el) => el.classList.remove("flash")), 800);
+
+    bindValueEdit(box);
+    bindRemove(box);
+  }
+
+  function bindValueEdit(box) {
+    box.querySelectorAll(".value[data-expr]").forEach((el) => {
+      el.addEventListener("dblclick", async () => {
+        const expr = el.dataset.expr;
+        const old = el.textContent;
+        const v = prompt("写入 " + expr + "（当前值：" + old + "）", old);
+        if (v === null) return;
+        const r = await rpc("var_set", { expr, value: v.trim() });
+        if (r && r.ok) {
+          setMessage("已写入 " + expr + " = " + v.trim(), false);
+          await refreshWatch();
+        } else {
+          if (r && r.readonly) {
+            S.readonly[expr] = true;
+            saveSettings();
+            el.classList.add("ro");
+            el.title = "只读变量，无法写入";
+          }
+          setMessage((r && r.error) || "写入失败", true);
+        }
+      });
+    });
+  }
+
+  function bindRemove(box) {
+    box.querySelectorAll(".row.lvl0 .del").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const row = el.closest(".row");
+        const expr = row && row.dataset.expr;
+        if (expr) removeWatch(expr);
+      });
+    });
   }
 
   async function refreshBreakpoints() {
     const r = await rpc("break_list");
     if (!r || !r.ok) {
       $("bp-list").innerHTML = '<div class="item"><span class="bad">' +
-        escapeHtml((r && r.error) || "unavailable") + "</span></div>";
+        escapeHtml((r && r.error) || "不可用") + "</span></div>";
       return;
     }
     S.breakpoints = r.data || [];
@@ -172,7 +273,7 @@
             `<div class="item" data-num="${escapeHtml(b.number)}">` +
             `<b>${escapeHtml(b.number)}</b> ${escapeHtml(b.func || "")} ` +
             `${escapeHtml(b.file || "")}:${escapeHtml(b.line || "")} ` +
-            `<span class="bad" title="delete">✕</span></div>`
+            `<span class="bad" title="删除">✕</span></div>`
         )
         .join("") || '<div class="item">（无断点）</div>';
   }
@@ -182,7 +283,7 @@
     const r = await rpc("instances", { filter, max: 200 });
     if (!r || !r.ok) {
       $("inst-list").innerHTML = '<div class="item"><span class="bad">' +
-        escapeHtml((r && r.error) || "unavailable") + "</span></div>";
+        escapeHtml((r && r.error) || "不可用") + "</span></div>";
       return;
     }
     S.instances = r.data || [];
@@ -201,7 +302,7 @@
     const r = await rpc("registers");
     if (!r || !r.ok) {
       $("reg-table").innerHTML = '<div class="row"><span class="bad">' +
-        escapeHtml((r && r.error) || "unavailable") + "</span></div>";
+        escapeHtml((r && r.error) || "不可用") + "</span></div>";
       return;
     }
     $("reg-table").innerHTML = (r.data || [])
@@ -212,7 +313,7 @@
   async function readMemory() {
     const r = await rpc("memory", { addr: $("mem-addr").value.trim(), len: parseInt($("mem-len").value, 10) || 64 });
     if (!r || !r.ok) {
-      $("mem-dump").textContent = (r && r.error) || "unavailable";
+      $("mem-dump").textContent = (r && r.error) || "不可用";
       return;
     }
     const hex = (r.data && r.data.hex) || "";
@@ -229,7 +330,7 @@
     const r = await rpc("stack");
     if (!r || !r.ok) {
       $("stack-list").innerHTML = '<div class="item"><span class="bad">' +
-        escapeHtml((r && r.error) || "unavailable") + "</span></div>";
+        escapeHtml((r && r.error) || "不可用") + "</span></div>";
       return;
     }
     $("stack-list").innerHTML = (r.data || [])
@@ -240,7 +341,7 @@
   async function readConsole() {
     const r = await rpc("console", { max: 300 });
     if (!r || !r.ok) {
-      $("console-out").textContent = (r && r.error) || "unavailable";
+      $("console-out").textContent = (r && r.error) || "不可用";
       return;
     }
     const lines = r.data || [];
@@ -251,15 +352,29 @@
   }
 
   // -------------------------------------------------------------------- init
+  function activeTab() {
+    const t = document.querySelector(".tab.active");
+    return t ? t.dataset.tab : "";
+  }
+
+  let watchTimer = null;
+
+  function startWatchTimer() {
+    if (watchTimer) clearInterval(watchTimer);
+    watchTimer = setInterval(() => {
+      if (S.status && S.status.state === "stopped" && activeTab() === "watch") refreshWatch();
+    }, Math.max(120, S.rate));
+  }
+
   function bind() {
     $("btn-start").onclick = startSession;
-    $("btn-run").onclick = () => act("run", {}, "running");
-    $("btn-pause").onclick = () => act("pause", {}, "paused");
-    $("btn-reset").onclick = () => act("reset", {}, "reset");
-    $("btn-step").onclick = () => act("step_in", {}, "stepped");
-    $("btn-stepover").onclick = () => act("step_over", {}, "stepped");
-    $("btn-stepout").onclick = () => act("step_out", {}, "stepped");
-    $("btn-stop").onclick = () => act("stop", {}, "stopped session");
+    $("btn-run").onclick = () => act("run", {}, "运行中");
+    $("btn-pause").onclick = () => act("pause", {}, "已暂停");
+    $("btn-reset").onclick = () => act("reset", {}, "已复位");
+    $("btn-step").onclick = () => act("step_in", {}, "单步进入");
+    $("btn-stepover").onclick = () => act("step_over", {}, "单步跳过");
+    $("btn-stepout").onclick = () => act("step_out", {}, "单步返回");
+    $("btn-stop").onclick = () => act("stop", {}, "会话已断开");
     $("btn-refresh").onclick = () => {
       refreshBreakpoints();
       refreshInstances();
@@ -267,6 +382,15 @@
       readConsole();
       refreshWatch();
     };
+
+    if ($("set-rate")) {
+      $("set-rate").onchange = () => {
+        S.rate = parseInt($("set-rate").value, 10) || 500;
+        saveSettings();
+        startWatchTimer();
+        setMessage("监视刷新周期：" + S.rate + " ms", false);
+      };
+    }
 
     $("btn-servers").onclick = async () => {
       const r = await rpc("servers");
@@ -281,7 +405,7 @@
     $("btn-bp-add").onclick = async () => {
       const loc = $("bp-input").value.trim();
       if (!loc) return;
-      await act("break_insert", { location: loc }, "breakpoint added");
+      await act("break_insert", { location: loc }, "断点已添加");
       $("bp-input").value = "";
       refreshBreakpoints();
     };
@@ -290,7 +414,7 @@
       const item = e.target.closest(".item");
       if (!item) return;
       if (e.target.textContent === "✕") {
-        await act("break_delete", { number: item.dataset.num }, "breakpoint deleted");
+        await act("break_delete", { number: item.dataset.num }, "断点已删除");
         refreshBreakpoints();
       }
     };
@@ -310,10 +434,16 @@
     $("watch-input").addEventListener("keydown", (e) => {
       if (e.key === "Enter") addWatch($("watch-input").value.trim());
     });
-    $("btn-watch-clear").onclick = () => {
+    $("btn-watch-clear").onclick = async () => {
       S.watches = [];
-      saveSettings();
+      S.watchVals = {};
+      S.changed = {};
+      await persistWatches();
       refreshWatch();
+    };
+    $("btn-watch-save").onclick = async () => {
+      await persistWatches();
+      setMessage("监视列表已保存（" + S.watches.length + " 项）", false);
     };
     $("btn-reg-refresh").onclick = readRegisters;
     $("btn-mem-read").onclick = readMemory;
@@ -329,6 +459,7 @@
         if (tab.dataset.tab === "registers") readRegisters();
         if (tab.dataset.tab === "stack") readStack();
         if (tab.dataset.tab === "console") readConsole();
+        if (tab.dataset.tab === "watch") refreshWatch();
       };
     });
 
@@ -340,11 +471,18 @@
     });
   }
 
-  function addWatch(expr) {
+  async function addWatch(expr) {
     if (!expr) return;
     if (!S.watches.includes(expr)) S.watches.push(expr);
     $("watch-input").value = "";
-    saveSettings();
+    await persistWatches();
+    refreshWatch();
+  }
+
+  async function removeWatch(expr) {
+    S.watches = S.watches.filter((w) => w !== expr);
+    delete S.watchVals[expr];
+    await persistWatches();
     refreshWatch();
   }
 
@@ -357,13 +495,15 @@
     }
   }
 
-  loadSettings();
-  bind();
-  renderStatus();
-  setInterval(pollStatus, 500);
-  setInterval(() => {
-    if (S.status && S.status.state === "stopped" && document.querySelector('.tab.active')?.dataset.tab === "watch") {
-      refreshWatch();
-    }
-  }, 900);
+  async function init() {
+    loadSettings();
+    bind();
+    renderStatus();
+    await loadWatchesFromBackend();
+    refreshWatch();
+    startWatchTimer();
+    setInterval(pollStatus, 500);
+  }
+
+  init();
 })();

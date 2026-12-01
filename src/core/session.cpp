@@ -4,6 +4,7 @@
 #include <functional>
 #include <cstdio>
 #include <cstring>
+#include <cctype>
 
 namespace xh::debug
 {
@@ -558,6 +559,35 @@ Json DebugSession::var_tree(const std::string& expr, int depth)
         exec("-var-delete " + var, &del, &derr, 3000);
     }
     return ok(node);
+}
+Json DebugSession::var_set(const std::string& expr, const std::string& value)
+{
+    if (gdb_ == nullptr) return fail("未连接");
+
+    MiRecord r;
+    std::string err;
+    if (exec("-gdb-set var " + expr + "=" + value, &r, &err, 5000))
+    {
+        Json d = Json::Object();
+        d["expr"] = expr;
+        d["value"] = value;
+        return ok(d);
+    }
+
+    std::string low = err;
+    for (auto& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool readonly =
+        low.find("cannot") != std::string::npos ||
+        low.find("read-only") != std::string::npos ||
+        low.find("readonly") != std::string::npos ||
+        low.find("not assignable") != std::string::npos ||
+        low.find("memory access") != std::string::npos ||
+        low.find("forbidden") != std::string::npos ||
+        low.find("protected") != std::string::npos;
+
+    Json e = fail("写入失败: " + err);
+    e["readonly"] = readonly;
+    return e;
 }
 Json DebugSession::registers()
 {

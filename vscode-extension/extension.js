@@ -201,9 +201,34 @@ function fluxScopeHtml(url) {
   </body></html>`;
 }
 
-async function openScopePanel(context, column) {
+async function resolveBridgeUrl(context) {
   const cfg = vscode.workspace.getConfiguration("xhNeoKeil");
-  const url = (cfg.get(FLUXSCOPE_URL_KEY) || "http://127.0.0.1:18080/").trim();
+  const configured = (cfg.get(FLUXSCOPE_URL_KEY) || "").trim();
+  const candidates = [];
+  if (configured) candidates.push(configured.replace(/\/$/, ""));
+  try {
+    const file = path.join(process.env.LOCALAPPDATA || "", "X-HiBer-DebugStudio", "bridge.json");
+    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (j && j.port) candidates.push("http://127.0.0.1:" + j.port);
+  } catch (e) {
+    /* 无发现文件 */
+  }
+  for (let p = 18080; p <= 18089; p++) candidates.push("http://127.0.0.1:" + p);
+  for (const c of candidates) {
+    try {
+      const r = await fetch(c + "/api/status", { signal: AbortSignal.timeout(700) });
+      const j = await r.json();
+      if (j && j.ok) return c + "/";
+    } catch (e) {
+      /* 尝试下一个 */
+    }
+  }
+  return configured || "http://127.0.0.1:18080/";
+}
+
+async function openScopePanel(context, column) {
+  const url = await resolveBridgeUrl(context);
+  output().appendLine("[scope] bridge = " + url);
   if (scopePanel) {
     scopePanel.reveal(column || vscode.ViewColumn.One);
   } else {

@@ -59,6 +59,7 @@ class DebugSession
 
     Json eval(const std::string& expr);
     Json var_tree(const std::string& expr, int depth = 2);
+    Json var_set(const std::string& expr, const std::string& value);
     Json registers();
     Json memory(const std::string& addr, int len);
     Json instances(const std::string& filter = "", int max_results = 200);

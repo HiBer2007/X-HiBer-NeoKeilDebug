@@ -1,4 +1,7 @@
 #include "api.hpp"
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 
 namespace xh::debug
 {
@@ -73,6 +76,65 @@ Json Api::start(const Json& params)
     return session_->status();
 }
 
+
+namespace
+{
+std::string watches_file()
+{
+    const char* la = std::getenv("LOCALAPPDATA");
+    std::filesystem::path dir =
+        la != nullptr ? std::filesystem::path(la) / "X-HiBer-NeoKeil"
+                      : std::filesystem::temp_directory_path() / "X-HiBer-NeoKeil";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return (dir / "watches.json").string();
+}
+
+Json watches_load()
+{
+    const std::string path = watches_file();
+    std::ifstream in(path);
+    Json items = Json::Array();
+    if (in)
+    {
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (!text.empty())
+        {
+            Json root = Json::parse(text);
+            const Json& arr = root["items"];
+            if (arr.is_array()) items = arr;
+        }
+    }
+    Json d = Json::Object();
+    d["items"] = items;
+    Json out = Json::Object();
+    out["ok"] = true;
+    out["data"] = d;
+    return out;
+}
+
+Json watches_save(const Json& items)
+{
+    if (!items.is_array())
+    {
+        Json out = Json::Object();
+        out["ok"] = false;
+        out["error"] = "items 必须是数组";
+        return out;
+    }
+    Json root = Json::Object();
+    root["items"] = items;
+    std::ofstream out_file(watches_file(), std::ios::binary | std::ios::trunc);
+    if (out_file)
+    {
+        const std::string text = root.dump();
+        out_file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    }
+    Json out = Json::Object();
+    out["ok"] = true;
+    return out;
+}
+} // namespace
 Json Api::call(const std::string& method, const Json& params)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -101,6 +163,10 @@ Json Api::call(const std::string& method, const Json& params)
     if (method == "var")
         return session_->var_tree(params["expr"].as_string(),
                                   static_cast<int>(params["depth"].as_int(2)));
+    if (method == "var_set")
+        return session_->var_set(params["expr"].as_string(), params["value"].as_string());
+    if (method == "watches_get") return watches_load();
+    if (method == "watches_set") return watches_save(params["items"]);
     if (method == "registers") return session_->registers();
     if (method == "memory")
         return session_->memory(params["addr"].as_string(),

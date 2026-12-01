@@ -12,31 +12,32 @@
     <span class="brand">X-HiBer <b>NeoKeil</b> Debug</span>
     <span class="spacer"></span>
     <span id="status-led" class="led off"></span>
-    <span id="state-text">disconnected</span>
+    <span id="state-text">未连接</span>
     <span id="loc-text" class="mono"></span>
   </div>
 
   <div class="toolbar">
-    <button id="btn-run" title="Run / Continue (F5)">▶ Run</button>
-    <button id="btn-pause" title="Pause (F6)">⏸ Pause</button>
-    <button id="btn-reset" title="Reset &amp; Halt">⟲ Reset</button>
+    <button id="btn-run" title="运行 / 继续 (F5)">▶ 运行</button>
+    <button id="btn-pause" title="暂停 (F6)">⏸ 暂停</button>
+    <button id="btn-reset" title="复位并暂停">⟲ 复位</button>
     <span class="sep"></span>
-    <button id="btn-step" title="Step Into (F11)">⇣ Step</button>
-    <button id="btn-stepover" title="Step Over (F10)">⇢ Over</button>
-    <button id="btn-stepout" title="Step Out (Shift+F11)">⇠ Out</button>
+    <button id="btn-step" title="单步进入 (F11)">⇣ 步入</button>
+    <button id="btn-stepover" title="单步跳过 (F10)">⇢ 步过</button>
+    <button id="btn-stepout" title="单步返回 (Shift+F11)">⇠ 步出</button>
     <span class="sep"></span>
-    <button id="btn-stop" class="danger" title="Close session">■ Stop</button>
+    <button id="btn-stop" class="danger" title="断开会话">■ 断开</button>
     <span class="spacer"></span>
-    <button id="btn-refresh" title="Refresh all">⟳ Refresh</button>
+    <button id="btn-refresh" title="刷新全部">⟳ 刷新</button>
+    <label class="rate">刷新 <select id="set-rate"><option value="200">200 ms</option><option value="500">500 ms</option><option value="1000">1 s</option><option value="2000">2 s</option></select></label>
   </div>
 
   <div class="main">
     <aside class="left">
       <section class="panel">
-        <h3>Session</h3>
-        <label>ELF <input id="set-elf" type="text" placeholder="K:/.../firmware.elf"></label>
+        <h3>会话</h3>
+        <label>ELF <input id="set-elf" type="text" placeholder="K:/.../firmware.elf（固件 ELF）"></label>
         <label>GDB <input id="set-gdb" type="text" placeholder="gdb / arm-none-eabi-gdb"></label>
-        <label>Mode
+        <label>模式
           <select id="set-mode">
             <option value="attach">attach (已有 gdbserver)</option>
             <option value="openocd">openocd (ST-Link/DAP)</option>
@@ -46,26 +47,26 @@
             <option value="local">local (本机程序)</option>
           </select>
         </label>
-        <label>Server cmd <input id="set-server" type="text" placeholder="留空用内置默认"></label>
-        <label>Target <input id="set-target" type="text" placeholder="extended-remote localhost:3333"></label>
-        <label class="row"><input id="set-reset" type="checkbox" checked> 连接后 reset &amp; halt</label>
+        <label>服务器命令 <input id="set-server" type="text" placeholder="留空使用内置默认"></label>
+        <label>目标 <input id="set-target" type="text" placeholder="extended-remote localhost:3333"></label>
+        <label class="row"><input id="set-reset" type="checkbox" checked> 连接后复位并暂停</label>
         <div class="btn-row">
-          <button id="btn-start" class="primary">Connect</button>
-          <button id="btn-servers">Detect</button>
+          <button id="btn-start" class="primary">连接</button>
+          <button id="btn-servers">检测</button>
         </div>
       </section>
 
       <section class="panel">
-        <h3>Breakpoints <button id="btn-bp-refresh" class="mini">⟳</button></h3>
+        <h3>断点 <button id="btn-bp-refresh" class="mini">⟳</button></h3>
         <div class="btn-row">
-          <input id="bp-input" type="text" placeholder="file.c:123 / func / *0x8000000">
+          <input id="bp-input" type="text" placeholder="文件.c:123 / 函数名 / *0x8000000">
           <button id="btn-bp-add">+</button>
         </div>
         <div id="bp-list" class="list"></div>
       </section>
 
       <section class="panel grow">
-        <h3>Instances <button id="btn-inst-refresh" class="mini">⟳</button></h3>
+        <h3>实例（全局对象） <button id="btn-inst-refresh" class="mini">⟳</button></h3>
         <div class="btn-row">
           <input id="inst-filter" type="text" placeholder="名称过滤，如 chassis_.* / g_">
           <button id="btn-inst-search">🔍</button>
@@ -76,24 +77,25 @@
 
     <section class="center">
       <div class="tabs" id="tabs">
-        <button class="tab active" data-tab="watch">Watch</button>
-        <button class="tab" data-tab="registers">Registers</button>
-        <button class="tab" data-tab="memory">Memory</button>
-        <button class="tab" data-tab="stack">Call Stack</button>
-        <button class="tab" data-tab="console">Console</button>
+        <button class="tab active" data-tab="watch">变量监视</button>
+        <button class="tab" data-tab="registers">寄存器</button>
+        <button class="tab" data-tab="memory">内存</button>
+        <button class="tab" data-tab="stack">调用栈</button>
+        <button class="tab" data-tab="console">控制台</button>
       </div>
 
       <div class="tabpane active" id="pane-watch">
         <div class="btn-row">
           <input id="watch-input" type="text" placeholder="表达式，如 chassis_balance.pitch">
-          <button id="btn-watch-add">Add</button>
-          <button id="btn-watch-clear">Clear</button>
+          <button id="btn-watch-add">添加</button>
+          <button id="btn-watch-clear">清空</button>
+          <button id="btn-watch-save" title="保存列表（下次打开自动恢复）">保存</button>
         </div>
         <div id="watch-tree" class="tree"></div>
       </div>
 
       <div class="tabpane" id="pane-registers">
-        <div class="btn-row"><button id="btn-reg-refresh">⟳ Read Registers</button></div>
+        <div class="btn-row"><button id="btn-reg-refresh">⟳ 读取寄存器</button></div>
         <div id="reg-table" class="grid-table"></div>
       </div>
 
@@ -101,25 +103,25 @@
         <div class="btn-row">
           <input id="mem-addr" type="text" value="0x20000000" placeholder="地址">
           <input id="mem-len" type="text" value="128" placeholder="长度">
-          <button id="btn-mem-read">Read</button>
+          <button id="btn-mem-read">读取</button>
         </div>
         <pre id="mem-dump" class="mono dump"></pre>
       </div>
 
       <div class="tabpane" id="pane-stack">
-        <div class="btn-row"><button id="btn-stack-refresh">⟳ Read Stack</button></div>
+        <div class="btn-row"><button id="btn-stack-refresh">⟳ 读取调用栈</button></div>
         <div id="stack-list" class="list"></div>
       </div>
 
       <div class="tabpane" id="pane-console">
-        <div class="btn-row"><button id="btn-console-refresh">⟳ Refresh</button></div>
+        <div class="btn-row"><button id="btn-console-refresh">⟳ 刷新</button></div>
         <pre id="console-out" class="mono dump"></pre>
       </div>
     </section>
   </div>
 
   <div class="statusbar">
-    <span id="sb-msg">ready</span>
+    <span id="sb-msg">就绪</span>
     <span class="spacer"></span>
     <span id="sb-elf" class="mono"></span>
   </div>
