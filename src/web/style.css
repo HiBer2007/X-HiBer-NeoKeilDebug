@@ -193,3 +193,8 @@ html.dark .led.running { background: #22b14c; }
   }
   .center { flex: 1; min-height: 0; }
 }
+/* 监视树：名称/类型/值 三列对齐，值右对齐且始终可见 */
+.tree .row { display: flex; gap: 6px; width: 100%; box-sizing: border-box; }
+.tree .row .name { flex: 0 0 auto; }
+.tree .row .type { flex: 1 1 auto; opacity: .72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree .row .value { flex: 0 0 auto; margin-left: auto; text-align: right; font-family: Consolas, monospace; }
