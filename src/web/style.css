@@ -198,3 +198,23 @@ html.dark .led.running { background: #22b14c; }
 .tree .row .name { flex: 0 0 auto; }
 .tree .row .type { flex: 1 1 auto; opacity: .72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree .row .value { flex: 0 0 auto; margin-left: auto; text-align: right; font-family: Consolas, monospace; }
+/* 监视树：表头 + 网格对齐 + 折叠箭头 + 分支线 */
+.tree-head, .tree .row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 76px 100px 14px;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px;
+}
+.tree-head {
+  position: sticky; top: 0; z-index: 2;
+  background: var(--panel, #161a20);
+  border-bottom: 1px solid var(--border, #2a2f36);
+  font-weight: 600; font-size: 11px; opacity: .9;
+}
+.tree .row .arrow { cursor: pointer; user-select: none; text-align: center; }
+.tree .row .arrow:hover { color: #4ea1ff; }
+.tree .row .branch { color: #6d7a88; margin-right: 1px; }
+.tree .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree .row .type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .72; }
+.tree .row .value { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

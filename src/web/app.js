@@ -16,6 +16,7 @@
     watchVals: {},
     changed: {},
     readonly: {},
+    collapsed: {},
     breakpoints: [],
     instances: [],
     busy: false,
@@ -66,6 +67,7 @@
     $("set-reset").checked = s.reset !== false;
     if (Array.isArray(s.watches)) S.watches = s.watches;
     if (s.readonly && typeof s.readonly === "object") S.readonly = s.readonly;
+    if (s.collapsed && typeof s.collapsed === "object") S.collapsed = s.collapsed;
     S.rate = Number(s.rate) > 0 ? Number(s.rate) : 500;
     if ($("set-rate")) $("set-rate").value = String(S.rate);
   }
@@ -80,6 +82,7 @@
       reset: $("set-reset").checked,
       watches: S.watches,
       readonly: S.readonly,
+      collapsed: S.collapsed,
       rate: S.rate,
     };
     localStorage.setItem(LS_KEY, JSON.stringify(s));
@@ -158,13 +161,18 @@
     return String(child).startsWith("[") ? parent + child : parent + "." + child;
   }
 
-  function watchRow(name, type, value, level, expr, isRoot) {
+  function watchRow(name, type, value, level, expr, isRoot, hasKids, collapsed, branch) {
     const ro = S.readonly[expr] ? " ro" : "";
     const changed = S.changed[expr] ? " changed" : "";
-    const del = isRoot ? `<span class="del" title="移除该监视">✕</span>` : "";
+    const del = isRoot ? `<span class="del" title="移除该监视">✕</span>` : `<span class="del"></span>`;
+    const arrow = hasKids
+      ? `<span class="arrow" data-toggle="${escapeHtml(expr)}">${collapsed ? "▸" : "▾"}</span>`
+      : `<span class="arrow"></span>`;
+    const prefix = branch ? `<span class="branch">${branch}</span>` : "";
     return (
       `<div class="row lvl${level}" data-expr="${escapeHtml(expr)}">` +
-      `<span class="name">${escapeHtml(name)}</span>` +
+      arrow +
+      `<span class="name">${prefix}${escapeHtml(name)}</span>` +
       `<span class="type">${escapeHtml(type || "")}</span>` +
       `<span class="value${ro}${changed}" data-expr="${escapeHtml(expr)}" ` +
       `title="${S.readonly[expr] ? "只读变量" : "双击修改值"}">${escapeHtml(value || "")}</span>` +
@@ -173,12 +181,17 @@
     );
   }
 
-  function renderTree(node, level, parentExpr) {
+  function renderTree(node, level, parentExpr, branch) {
     const expr = exprJoin(parentExpr, node.name);
-    let html = watchRow(node.name, node.type, node.value, level, expr, level === 0 && parentExpr === null);
-    (node.children || []).forEach((c) => {
-      html += renderTree(c, Math.min(level + 1, 3), expr);
-    });
+    const kids = node.children || [];
+    const collapsed = !!S.collapsed[expr];
+    let html = watchRow(node.name, node.type, node.value, level, expr, level === 0 && parentExpr === null, kids.length > 0, collapsed, branch);
+    if (!collapsed) {
+      kids.forEach((c, i) => {
+        const last = i === kids.length - 1;
+        html += renderTree(c, Math.min(level + 1, 6), expr, i + 1 >= kids.length ? "└─ " : "├─ ");
+      });
+    }
     return html;
   }
 
@@ -202,7 +215,7 @@
     for (const expr of S.watches.slice(0, 16)) {
       const r = await rpc("var", { expr, depth: 1 });
       if (r && r.ok && r.data) {
-        html += renderTree(r.data, 0, null);
+        html += renderTree(r.data, 0, null, "");
         collectVals(r.data, null, vals);
       } else {
         html += watchRow(expr, "", (r && r.error) || "?", 0, expr, true);
@@ -221,6 +234,7 @@
 
     bindValueEdit(box);
     bindRemove(box);
+    bindToggle(box);
   }
 
   function bindValueEdit(box) {
@@ -243,6 +257,18 @@
           }
           setMessage((r && r.error) || "写入失败", true);
         }
+      });
+    });
+  }
+
+  function bindToggle(box) {
+    box.querySelectorAll(".arrow[data-toggle]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const expr = el.dataset.toggle;
+        S.collapsed[expr] = !S.collapsed[expr];
+        saveSettings();
+        refreshWatch();
       });
     });
   }
