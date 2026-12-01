@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "dap.hpp"
+#include "stlink.hpp"
 #include "process.hpp"
 #include "json.hpp"
 #include "session.hpp"
@@ -66,8 +67,10 @@ class Api
     std::chrono::steady_clock::time_point last_request_{};
 
     DapProbe live_probe_;
+    StLinkProbe live_stlink_;
     std::unique_ptr<Process> pyocd_proc_;
     bool pyocd_mode_ = false;
+    bool stlink_mode_ = false;
     std::string live_transport_;
     unsigned dap_idcode_ = 0;
     std::mutex dap_mu_;

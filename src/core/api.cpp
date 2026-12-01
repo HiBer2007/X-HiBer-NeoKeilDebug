@@ -399,6 +399,53 @@ void Api::live_loop()
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         if (!live_run_) break;
 
+        if (stlink_mode_)
+        {
+            std::vector<LiveItem> snapshot_items;
+            {
+                std::lock_guard<std::mutex> lk(live_mu_);
+                snapshot_items = live_items_;
+            }
+            Json arr = Json::Array();
+            for (const auto& it : snapshot_items)
+            {
+                Json one = Json::Object();
+                Json data = Json::Object();
+                data["name"] = it.expr;
+                data["type"] = it.type;
+                data["children"] = Json::Array();
+                data["has_children"] = false;
+                std::vector<uint8_t> buf;
+                std::string err;
+                if (live_stlink_.ReadMem(it.addr, it.size, &buf, &err))
+                {
+                    data["value"] = format_scalar(it.type, buf, it.size);
+                    one["ok"] = true;
+                    one["data"] = data;
+                }
+                else
+                {
+                    data["value"] = "";
+                    one["ok"] = false;
+                    one["error"] = err;
+                    one["data"] = data;
+                }
+                arr.push_back(one);
+            }
+            Json snap = Json::Object();
+            Json dd = Json::Object();
+            dd["items"] = arr;
+            snap["ok"] = true;
+            snap["data"] = dd;
+            snap["live"] = true;
+            snap["transport"] = "stlink";
+            {
+                std::lock_guard<std::mutex> lk(live_mu_);
+                live_snapshot_ = snap;
+            }
+            continue;
+        }
+
         if (pyocd_mode_)
         {
             std::string line;
@@ -632,10 +679,49 @@ Json Api::live_start(const Json& params)
 
     std::string err;
     const bool dap_ok = DapAvailableImpl();
+    const bool stlink_ok = StLinkProbe::Present();
     const std::string want = (params.has("transport") ? params["transport"].as_string() : std::string("auto"));
-    const bool use_pyocd = (want == "pyocd") || (!dap_ok && want != "dap");
+    const bool force_pyocd = (want == "pyocd");
+    const bool force_stlink = (want == "stlink");
+    const bool use_pyocd = force_pyocd || (want == "auto" && !dap_ok && !stlink_ok);
+    const bool use_stlink = !use_pyocd && (force_stlink || (want == "auto" && !dap_ok && stlink_ok));
+    if (want == "dap" && !dap_ok)
+    {
+        if (have_cfg_) session_->Start(last_cfg_, &err);
+        return jobj({{"ok", Json(false)}, {"error", Json("没有可用的 CMSIS-DAP 探针")}});
+    }
 
-    if (use_pyocd)
+    if (use_stlink)
+    {
+        if (!live_stlink_.Open(&err))
+        {
+            if (have_cfg_) session_->Start(last_cfg_, &err);
+            return jobj({{"ok", Json(false)}, {"error", Json("ST-Link 打开失败: " + err)}});
+        }
+        uint32_t core = 0;
+        if (!live_stlink_.Connect(&err, &core))
+        {
+            live_stlink_.Close();
+            if (have_cfg_) session_->Start(last_cfg_, &err);
+            return jobj({{"ok", Json(false)}, {"error", Json("ST-Link SWD 连接失败: " + err)}});
+        }
+        std::vector<uint8_t> probe_buf;
+        if (!live_stlink_.ReadMem(vec[0].addr, vec[0].size, &probe_buf, &err))
+        {
+            live_stlink_.Close();
+            if (have_cfg_) session_->Start(last_cfg_, &err);
+            return jobj({{"ok", Json(false)}, {"error", Json("ST-Link 探活读取失败: " + err)}});
+        }
+        {
+            std::string rerr;
+            live_stlink_.ResumeIfHalted(&rerr);
+        }
+        stlink_mode_ = true;
+        pyocd_mode_ = false;
+        live_transport_ = "stlink";
+        dap_idcode_ = core;
+    }
+    else if (use_pyocd)
     {
         if (!StartPyocdBridge(vec, params, &err))
         {
@@ -709,6 +795,8 @@ Json Api::live_stop()
     live_run_ = false;
     if (live_thread_.joinable()) live_thread_.join();
     live_probe_.Close();
+    live_stlink_.Close();
+    stlink_mode_ = false;
     pyocd_mode_ = false;
     if (pyocd_proc_)
     {
@@ -863,6 +951,7 @@ Json Api::call(const std::string& method, const Json& params)
         st["watch"] = d;
         const bool dap = DapAvailableImpl();
         st["dap_available"] = dap;
+        st["stlink_available"] = StLinkProbe::Present();
         if (dap && !live_active_)
         {
             st["hint"] =
@@ -1106,7 +1195,7 @@ Json Api::tools() const
         "Start zero-stall live watching through the CMSIS-DAP probe (probe is taken over; "
         "GDB is disconnected while live). Only scalar expressions are supported.",
         schema_object(jobj({{"exprs", prop("array", "Watch expressions, e.g. [\"chassis_balance.pitch\"]")},
-                            {"transport", prop("string", "auto|dap|pyocd (default auto)")},
+                            {"transport", prop("string", "auto|dap|stlink|pyocd (default auto)")},
                             {"python", prop("string", "Python executable for pyocd bridge")},
                             {"probe", prop("string", "pyOCD probe unique id")},
                             {"target_override", prop("string", "pyOCD target name, e.g. stm32f407vg")}}),

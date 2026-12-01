@@ -22,6 +22,7 @@ add_library(neokeil_core STATIC
     src/core/http_server.cpp
     src/core/dap.cpp
     src/core/elf.cpp
+    src/core/stlink.cpp
     third_party/hidapi/hid.c
 )
 target_include_directories(neokeil_core PUBLIC
