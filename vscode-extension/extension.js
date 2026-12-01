@@ -207,9 +207,14 @@ async function resolveBridgeUrl(context) {
   const candidates = [];
   if (configured) candidates.push(configured.replace(/\/$/, ""));
   try {
-    const file = path.join(process.env.LOCALAPPDATA || "", "X-HiBer-DebugStudio", "bridge.json");
-    const j = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (j && j.port) candidates.push("http://127.0.0.1:" + j.port);
+    for (const dir of ["X-HiBer-NeoKeil", "X-HiBer-DebugStudio"]) {
+      try {
+        const j = JSON.parse(fs.readFileSync(path.join(process.env.LOCALAPPDATA || "", dir, "bridge.json"), "utf8"));
+        if (j && j.port) candidates.push("http://127.0.0.1:" + j.port);
+      } catch (e) {
+        /* 尝试下一个目录 */
+      }
+    }
   } catch (e) {
     /* 无发现文件 */
   }
