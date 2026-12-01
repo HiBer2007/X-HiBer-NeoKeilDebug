@@ -10,3 +10,10 @@ node_modules/
 dist/
 vscode-extension/media/
 vscode-extension/bin/
+
+# VS Code extension test harness
+vscode-extension/node_modules/
+vscode-extension/.vscode-test/
+vscode-extension/test-workspace/
+vscode-extension/bin/
+vscode-extension/media/
