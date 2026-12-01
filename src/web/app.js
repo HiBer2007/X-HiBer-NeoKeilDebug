@@ -20,6 +20,8 @@
     watchBusy: false,
     live: false,
     allowHalt: false,
+    autoLive: false,
+    liveTried: false,
     readonly: {},
     collapsed: {},
     breakpoints: [],
@@ -75,6 +77,8 @@
     if (s.collapsed && typeof s.collapsed === "object") S.collapsed = s.collapsed;
     S.rate = Number(s.rate) > 0 ? Number(s.rate) : 500;
     if ($("set-rate")) $("set-rate").value = String(S.rate);
+    S.autoLive = !!s.autoLive;
+    if ($("set-auto-live")) $("set-auto-live").checked = S.autoLive;
   }
 
   function saveSettings() {
@@ -90,6 +94,7 @@
       collapsed: S.collapsed,
       rate: S.rate,
     };
+    s.autoLive = S.autoLive;
     localStorage.setItem(LS_KEY, JSON.stringify(s));
   }
 
@@ -262,6 +267,18 @@
       return;
     }
     if (!S.status.started) return;
+    if (
+      S.autoLive &&
+      !S.live &&
+      !S.liveTried &&
+      S.status.mode === "openocd" &&
+      S.watches.length &&
+      document.visibilityState === "visible"
+    ) {
+      S.liveTried = true;
+      toggleLive();
+      return;
+    }
     if (S.watchBusy) return;
     S.watchBusy = true;
     try {
@@ -543,6 +560,11 @@
     };
 
     $("btn-live").onclick = toggleLive;
+    if ($("set-auto-live")) $("set-auto-live").onchange = (e) => {
+      S.autoLive = !!e.target.checked;
+      S.liveTried = false;
+      saveSettings();
+    };
     $("chk-allow-halt").onchange = async (e) => {
       S.allowHalt = !!e.target.checked;
       await rpc("set_allow_halt", { allow: S.allowHalt }).catch(() => {});
@@ -625,6 +647,7 @@
   async function stopLive() {
     if (!S.live) return;
     S.live = false;
+    S.liveTried = true; /* 手动关闭后不要立刻自动重进 */
     renderLiveButton();
     updateWatchMode();
     await rpc("live_stop", {}).catch(() => {});
