@@ -110,7 +110,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::printf("{\"ready\":true,\"port\":%d,\"url\":\"%s\",\"pid\":%d}\n", server.port(),
+    /* mcp-stdio 时 stdout 必须保持纯 JSON-RPC，ready 行改走 stderr */
+    FILE* ready_out = mcp_stdio ? stderr : stdout;
+    std::fprintf(ready_out, "{\"ready\":true,\"port\":%d,\"url\":\"%s\",\"pid\":%d}\n", server.port(),
                 server.url().c_str(), static_cast<int>(
 #ifdef _WIN32
                                          0
@@ -118,7 +120,7 @@ int main(int argc, char** argv)
                                          getpid()
 #endif
                                              ));
-    std::fflush(stdout);
+    std::fflush(ready_out);
 
     if (open_ui) open_browser(server.url());
 
