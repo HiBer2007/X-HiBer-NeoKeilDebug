@@ -19,6 +19,7 @@
     sub: {},
     watchBusy: false,
     live: false,
+    liveExprs: null,
     allowHalt: false,
     autoLive: false,
     liveTried: false,
@@ -138,6 +139,16 @@
     if (r && r.ok) {
       if (okMsg) setMessage(okMsg, false);
       if (r.data && r.data.state !== undefined) S.status = r.data;
+      /* 如果是通过 MCP 启动的实时观测，面板也要跟上 */
+      if (r.data && r.data.watch && r.data.watch.active) {
+        const exprs = Array.isArray(r.data.watch.exprs) ? r.data.watch.exprs : [];
+        S.liveExprs = exprs.length ? exprs : S.liveExprs;
+        if (!S.live) {
+          S.live = true;
+          renderLiveButton();
+          updateWatchMode();
+        }
+      }
     } else if (r && r.error) {
       setMessage(r.error, true);
     }
@@ -170,6 +181,7 @@
     led.className =
       "led " +
       (state === "running" ? "running" : state === "stopped" ? "stopped" : state === "exited" ? "error" : "off");
+    if (S.live) stateText = "实时观测中（DAP 独占）";
     $("state-text").textContent = stateText;
     $("loc-text").textContent = st.location || "";
     $("sb-elf").textContent = st.elf || "";
@@ -266,7 +278,7 @@
       S.roots = [];
       return;
     }
-    if (!S.status.started) return;
+    if (!S.status.started && !S.live) return;
     if (
       S.autoLive &&
       !S.live &&
@@ -282,9 +294,12 @@
     if (S.watchBusy) return;
     S.watchBusy = true;
     try {
-      const rootExprs = S.watches.slice(0, 16);
-      /* 已展开的子节点也一起取，保证展开后数值持续刷新 */
-      const subExprs = Object.keys(S.sub).slice(0, 32);
+      const rootExprs = (S.live && S.liveExprs && S.liveExprs.length
+        ? S.liveExprs
+        : S.watches
+      ).slice(0, 16);
+      /* 已展开的子节点也一起取，保证展开后数值持续刷新（实时模式下只读标量） */
+      const subExprs = S.live ? [] : Object.keys(S.sub).slice(0, 32);
       const exprs = rootExprs.concat(subExprs);
       const batch = await rpc("vars", { exprs, depth: 1 });
       if (batch && batch.hint) {
@@ -647,6 +662,7 @@
   async function stopLive() {
     if (!S.live) return;
     S.live = false;
+    S.liveExprs = null;
     S.liveTried = true; /* 手动关闭后不要立刻自动重进 */
     renderLiveButton();
     updateWatchMode();
@@ -670,9 +686,22 @@
       return;
     }
     setMessage("正在解析地址并切换探针…", false);
-    const r = await rpc("live_start", { exprs: S.watches.slice(0, 16) });
+    /* 先只挑出可零停机读取的标量；结构体等保留在普通监视里 */
+    const resolved = await rpc("live_resolve", { exprs: S.watches.slice(0, 24) });
+    const resolvable = [];
+    if (resolved && resolved.ok && Array.isArray(resolved.data)) {
+      for (const it of resolved.data) {
+        if (it && it.ok) resolvable.push(it.expr);
+      }
+    }
+    if (!resolvable.length) {
+      setMessage("当前监视列表里没有可零停机读取的标量表达式（结构体请暂停查看）", true);
+      return;
+    }
+    const r = await rpc("live_start", { exprs: resolvable });
     if (r && r.ok) {
       S.live = true;
+      S.liveExprs = resolvable;
       renderLiveButton();
       updateWatchMode();
       setMessage(

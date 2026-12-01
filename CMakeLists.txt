@@ -50,6 +50,9 @@ add_custom_command(
 # ------------------------------------------------------------------- executable
 add_executable(neokeil-debug src/main.cpp ${ASSETS_CPP})
 target_link_libraries(neokeil-debug PRIVATE neokeil_core)
+if(MINGW OR MSVC)
+    target_link_options(neokeil-debug PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/neokeil.map")
+endif()
 
 if(MINGW)
     target_link_options(neokeil-debug PRIVATE -static -static-libgcc -static-libstdc++)

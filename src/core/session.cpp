@@ -35,12 +35,24 @@ DebugSession::~DebugSession() { Stop(); }
 
 bool DebugSession::exec(const std::string& cmd, MiRecord* out, std::string* err, int timeout)
 {
+    /* 会话可能刚被 Stop() 断开（gdb_ 为空），这里必须兜底，
+     * 否则空指针解引用会在 GdbClient::Exec 里直接崩溃。 */
+    if (!gdb_)
+    {
+        if (err != nullptr) *err = "not connected";
+        return false;
+    }
     return gdb_->Exec(cmd, out, err, timeout);
 }
 
 bool DebugSession::exec_console(const std::string& cmd, MiRecord* out, std::string* err,
                                 int timeout)
 {
+    if (!gdb_)
+    {
+        if (err != nullptr) *err = "not connected";
+        return false;
+    }
     return gdb_->ExecConsole(cmd, out, err, timeout);
 }
 
@@ -430,6 +442,7 @@ Json DebugSession::step_out()
 
 Json DebugSession::break_insert(const std::string& location)
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     MiRecord r;
     std::string err;
     if (!exec("-break-insert " + location, &r, &err))
@@ -456,6 +469,7 @@ Json DebugSession::break_insert(const std::string& location)
 
 Json DebugSession::break_delete(const std::string& number)
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     MiRecord r;
     std::string err;
     if (!exec("-break-delete " + number, &r, &err))
@@ -467,6 +481,7 @@ Json DebugSession::break_delete(const std::string& number)
 
 Json DebugSession::breakpoints()
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     MiRecord r;
     std::string err;
     if (!exec("-break-list", &r, &err))
@@ -769,6 +784,7 @@ Json DebugSession::resolve_live(const std::vector<std::string>& exprs)
 
 Json DebugSession::var_tree_impl(const std::string& expr, int depth)
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     if (depth < 0) depth = 0;
     if (depth > 4) depth = 4;
 
@@ -862,6 +878,7 @@ Json DebugSession::var_tree_impl(const std::string& expr, int depth)
 }
 Json DebugSession::var_set(const std::string& expr, const std::string& value)
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     if (gdb_ == nullptr) return fail("未连接");
 
     MiRecord r;
@@ -969,6 +986,7 @@ Json DebugSession::memory(const std::string& addr, int len)
 
 Json DebugSession::instances(const std::string& filter, int max_results)
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     if (max_results <= 0) max_results = 200;
     std::string cmd = "-symbol-info-variables";
     if (!filter.empty())
@@ -1049,6 +1067,7 @@ Json DebugSession::stack()
 
 Json DebugSession::threads()
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     MiRecord r;
     std::string err;
     if (!exec("-thread-info", &r, &err))
@@ -1075,6 +1094,7 @@ Json DebugSession::threads()
 
 Json DebugSession::console_tail(int max_lines, int timeout_ms)
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     Json out = Json::Array();
     if (!gdb_) return ok(out);
     std::string line;

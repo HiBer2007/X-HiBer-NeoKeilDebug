@@ -1015,6 +1015,13 @@ Json Api::call(const std::string& method, const Json& params)
         Json st = session_->status();
         Json d = Json::Object();
         d["active"] = live_active_;
+        d["transport"] = live_transport_;
+        {
+            Json exprs = Json::Array();
+            std::lock_guard<std::mutex> lk(live_mu_);
+            for (const auto& it : live_items_) exprs.push_back(it.expr);
+            d["exprs"] = exprs;
+        }
         d["sample_ms"] = watch_sample_ms_;
         d["allow_halt"] = allow_run_halt_.load();
         st["watch"] = d;
