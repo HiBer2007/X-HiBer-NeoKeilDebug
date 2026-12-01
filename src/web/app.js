@@ -18,6 +18,7 @@
     roots: [],
     sub: {},
     watchBusy: false,
+    live: false,
     readonly: {},
     collapsed: {},
     breakpoints: [],
@@ -536,11 +537,13 @@
       addWatch(item.dataset.name);
     };
 
-    $("btn-watch-add").onclick = () => addWatch($("watch-input").value.trim());
+    $("btn-live").onclick = toggleLive;
+    $("btn-watch-add").onclick = () => { stopLiveThen(() => addWatch($("watch-input").value.trim())); };
     $("watch-input").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") addWatch($("watch-input").value.trim());
+      if (e.key === "Enter") stopLiveThen(() => addWatch($("watch-input").value.trim()));
     });
     $("btn-watch-clear").onclick = async () => {
+      if (S.live) await stopLive();
       S.watches = [];
       S.watchVals = {};
       S.changed = {};
@@ -579,6 +582,59 @@
     });
   }
 
+  function renderLiveButton() {
+    const b = $("btn-live");
+    if (!b) return;
+    b.textContent = S.live ? "实时: 开" : "实时观测";
+    b.classList.toggle("active", S.live);
+    b.title = S.live
+      ? "实时观测中：DAP 独占探针，板子不停；调试按钮已锁定"
+      : "实时观测：DAP 独占探针，板子完全不停（需要 openocd 模式）";
+    ["btn-run", "btn-pause", "btn-reset", "btn-step", "btn-stepover", "btn-stepout"].forEach((id) => {
+      const el = $(id);
+      if (el) el.disabled = S.live;
+    });
+  }
+
+  async function stopLive() {
+    if (!S.live) return;
+    S.live = false;
+    renderLiveButton();
+    await rpc("live_stop", {}).catch(() => {});
+  }
+
+  async function stopLiveThen(fn) {
+    if (S.live) await stopLive();
+    fn();
+  }
+
+  async function toggleLive() {
+    if (S.live) {
+      await stopLive();
+      setMessage("实时观测已关闭，已重新连接 GDB", false);
+      refreshWatch();
+      return;
+    }
+    if (!S.watches.length) {
+      setMessage("先添加监视表达式再开实时观测", true);
+      return;
+    }
+    setMessage("正在解析地址并切换探针…", false);
+    const r = await rpc("live_start", { exprs: S.watches.slice(0, 16) });
+    if (r && r.ok) {
+      S.live = true;
+      renderLiveButton();
+      setMessage(
+        "实时观测已开启（" + (r.data.transport || "swd") + "，IDCODE 0x" +
+          Number(r.data.idcode || 0).toString(16) + "），板子不停机",
+        false
+      );
+      refreshWatch();
+    } else {
+      setMessage("实时观测失败：" + ((r && r.error) || "未知错误"), true);
+    }
+  }
+
   async function addWatch(expr) {
     if (!expr) return;
     if (!S.watches.includes(expr)) S.watches.push(expr);
@@ -588,6 +644,7 @@
   }
 
   async function removeWatch(expr) {
+    if (S.live) await stopLive();
     S.watches = S.watches.filter((w) => w !== expr);
     delete S.watchVals[expr];
     await persistWatches();

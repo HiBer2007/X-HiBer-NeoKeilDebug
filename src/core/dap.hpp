@@ -47,8 +47,17 @@ class DapProbe
     /// 连接 SWD 目标（DAP_Connect + 线序复位 + JTAG->SWD），返回 IDCODE
     bool ConnectSwd(uint32_t* idcode, std::string* error);
 
+    /// 传输出错后重建链路（关闭重开 + 重新 SWD 初始化）
+    bool Reinit(std::string* error);
+
     /// 通过 AHB-AP 读内存（自动增地址）
     bool ReadMem(uint32_t addr, uint32_t len, std::vector<uint8_t>* out, std::string* error);
+
+    /// 通过 AHB-AP 写 32 位
+    bool WriteMem(uint32_t addr, uint32_t value, std::string* error);
+
+    /// 若内核处于 halt，写入 DHCSR 让它继续跑
+    bool ResumeIfHalted(std::string* error);
 
  private:
     bool OpenV1(std::string* error, uint16_t vid, uint16_t pid);

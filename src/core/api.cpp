@@ -81,6 +81,8 @@ Json Api::start(const Json& params)
     {
         return jobj({{"ok", Json(false)}, {"error", Json(err)}});
     }
+    last_cfg_ = cfg;
+    have_cfg_ = true;
     return session_->status();
 }
 
@@ -382,7 +384,13 @@ void Api::live_loop()
             data["has_children"] = false;
             std::vector<uint8_t> buf;
             std::string err;
-            if (live_probe_.ReadMem(it.addr, it.size, &buf, &err))
+            std::lock_guard<std::mutex> lk(dap_mu_);
+            bool read_ok = live_probe_.ReadMem(it.addr, it.size, &buf, &err);
+            if (!read_ok && live_probe_.Reinit(&err))
+            {
+                read_ok = live_probe_.ReadMem(it.addr, it.size, &buf, &err);
+            }
+            if (read_ok)
             {
                 data["value"] = format_scalar(it.type, buf, it.size);
                 one["ok"] = true;
@@ -411,6 +419,128 @@ void Api::live_loop()
     }
 }
 
+Json Api::live_start(const Json& params)
+{
+    if (session_ == nullptr) return jobj({{"ok", Json(false)}, {"error", Json("会话未初始化")}});
+    if (live_active_) return jobj({{"ok", Json(true)}, {"data", Json::Object()}});
+    if (!have_cfg_ || last_cfg_.mode != "openocd")
+    {
+        return jobj({{"ok", Json(false)},
+                     {"error", Json("实时观测需要 openocd 模式（这样才能释放探针）；"
+                                    "外部 GDB server / ST-Link 请用普通监视")}});
+    }
+
+    std::vector<std::string> exprs;
+    const Json& arr = params["exprs"];
+    if (arr.is_array())
+    {
+        for (size_t i = 0; i < arr.size(); ++i) exprs.push_back(arr[i].as_string());
+    }
+    if (exprs.empty()) return jobj({{"ok", Json(false)}, {"error", Json("没有监视表达式")}});
+
+    /* 1) GDB 还连着：一次性解析地址（会短暂停机） */
+    Json resolved = session_->resolve_live(exprs);
+    if (!resolved["ok"].as_bool(false)) return resolved;
+
+    const Json& items = resolved["data"];
+    std::vector<LiveItem> vec;
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        const Json& it = items[i];
+        if (!it["ok"].as_bool(false))
+        {
+            return jobj({{"ok", Json(false)},
+                         {"error", Json("表达式无法零停机读取: " + it["expr"].as_string() + " (" +
+                                        it["error"].as_string() + ")")}});
+        }
+        LiveItem li;
+        li.expr = it["expr"].as_string();
+        li.type = it["type"].as_string();
+        li.addr = static_cast<unsigned>(it["addr"].as_int(0));
+        li.size = static_cast<unsigned>(it["size"].as_int(0));
+        vec.push_back(li);
+    }
+
+    /* 2) 先让内核跑起来，再断开 GDB/openocd（否则 openocd 退出后内核常停在 halt） */
+    session_->run();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    session_->Stop();
+
+    std::string err;
+    if (!live_probe_.Open(&err))
+    {
+        if (have_cfg_) session_->Start(last_cfg_, &err);
+        return jobj({{"ok", Json(false)}, {"error", Json("DAP 不可用: " + err)}});
+    }
+    uint32_t idcode = 0;
+    if (!live_probe_.ConnectSwd(&idcode, &err))
+    {
+        live_probe_.Close();
+        if (have_cfg_) session_->Start(last_cfg_, &err);
+        return jobj({{"ok", Json(false)}, {"error", Json("SWD 连接失败: " + err)}});
+    }
+    std::vector<uint8_t> probe_buf;
+    if (!live_probe_.ReadMem(vec[0].addr, vec[0].size, &probe_buf, &err))
+    {
+        live_probe_.Close();
+        if (have_cfg_) session_->Start(last_cfg_, &err);
+        return jobj({{"ok", Json(false)}, {"error", Json("探活读取失败: " + err)}});
+    }
+
+    {
+        /* openocd 退出时内核可能仍是 halt，主动恢复运行，保证是"真·零停机" */
+        std::string rerr;
+        live_probe_.ResumeIfHalted(&rerr);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        live_items_ = std::move(vec);
+        std::string sig;
+        for (const auto& e : exprs)
+        {
+            sig += e;
+            sig.push_back('\x1f');
+        }
+        live_sig_ = sig;
+        live_failed_sig_.clear();
+        live_snapshot_ = Json();
+        live_active_ = true;
+        if (!live_thread_.joinable())
+        {
+            live_run_ = true;
+            live_thread_ = std::thread([this] { live_loop(); });
+        }
+    }
+
+    Json d = Json::Object();
+    d["transport"] = live_probe_.transport();
+    d["idcode"] = static_cast<long long>(idcode);
+    d["count"] = static_cast<long long>(items.size());
+    return jobj({{"ok", Json(true)}, {"data", d}});
+}
+
+Json Api::live_stop()
+{
+    live_active_ = false;
+    live_run_ = false;
+    if (live_thread_.joinable()) live_thread_.join();
+    live_probe_.Close();
+    {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        live_items_.clear();
+        live_sig_.clear();
+        live_snapshot_ = Json();
+    }
+    std::string err;
+    if (have_cfg_)
+    {
+        session_->Stop();
+        session_->Start(last_cfg_, &err);
+    }
+    return jobj({{"ok", Json(true)}, {"data", Json::Object()}});
+}
+
 Json Api::vars_cached(const Json& params)
 {
     std::vector<std::string> exprs;
@@ -430,8 +560,33 @@ Json Api::vars_cached(const Json& params)
     }
 
     {
-        Json live = maybe_live(exprs);
-        if (!live.is_null()) return live;
+        if (live_active_)
+        {
+            std::string sig;
+            for (const auto& e : exprs)
+            {
+                sig += e;
+                sig.push_back('\x1f');
+            }
+            if (sig == live_sig_)
+            {
+                std::lock_guard<std::mutex> lk(live_mu_);
+                if (live_snapshot_.is_null())
+                {
+                    Json d = Json::Object();
+                    d["items"] = Json::Array();
+                    Json out = Json::Object();
+                    out["ok"] = true;
+                    out["data"] = d;
+                    out["pending"] = true;
+                    out["live"] = true;
+                    return out;
+                }
+                return live_snapshot_;
+            }
+            return jobj({{"ok", Json(false)},
+                         {"error", Json("实时观测中，监视列表已变更，请关闭再重新开启实时观测")}});
+        }
     }
 
     bool start_worker = false;
@@ -509,6 +664,16 @@ Json Api::call(const std::string& method, const Json& params)
         return session_->console_tail(static_cast<int>(params["max"].as_int(200)));
     if (method == "servers") return DebugSession::DetectServers();
 
+    if (method == "live_start") return live_start(params);
+    if (method == "live_stop") return live_stop();
+    if (method == "live_state")
+    {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        Json d = Json::Object();
+        d["active"] = live_active_;
+        d["count"] = static_cast<long long>(live_items_.size());
+        return jobj({{"ok", Json(true)}, {"data", d}});
+    }
     if (method == "live_resolve")
     {
         std::vector<std::string> exprs;
@@ -548,14 +713,18 @@ Json Api::call(const std::string& method, const Json& params)
     }
     if (method == "dap_read")
     {
-        DapProbe probe;
+        std::lock_guard<std::mutex> lk(dap_mu_);
         std::string err;
         uint32_t idcode = 0;
-        if (!probe.Open(&err)) return jobj({{"ok", Json(false)}, {"error", Json(err)}});
-        if (!probe.ConnectSwd(&idcode, &err))
+        if (!live_probe_.opened())
+        {
+            if (!live_probe_.Open(&err)) return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        }
+        if (!live_probe_.ConnectSwd(&idcode, &err))
         {
             return jobj({{"ok", Json(false)}, {"error", Json(err)}});
         }
+        DapProbe& probe = live_probe_;
         const uint32_t addr = static_cast<uint32_t>(params["addr"].as_int(0));
         uint32_t len = static_cast<uint32_t>(params["len"].as_int(16));
         if (len == 0 || len > 4096) len = 16;
@@ -577,6 +746,25 @@ Json Api::call(const std::string& method, const Json& params)
         d["len"] = static_cast<long long>(buf.size());
         d["idcode"] = static_cast<long long>(idcode);
         d["hex"] = hex;
+        return jobj({{"ok", Json(true)}, {"data", d}});
+    }
+    if (method == "dap_write")
+    {
+        std::lock_guard<std::mutex> lk(dap_mu_);
+        std::string err;
+        uint32_t idcode = 0;
+        if (!live_probe_.opened())
+        {
+            if (!live_probe_.Open(&err)) return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        }
+        if (!live_probe_.ConnectSwd(&idcode, &err)) return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        DapProbe& probe = live_probe_;
+        const uint32_t addr = static_cast<uint32_t>(params["addr"].as_int(0));
+        const uint32_t value = static_cast<uint32_t>(params["value"].as_int(0));
+        if (!probe.WriteMem(addr, value, &err)) return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        Json d = Json::Object();
+        d["addr"] = static_cast<long long>(addr);
+        d["value"] = static_cast<long long>(value);
         return jobj({{"ok", Json(true)}, {"data", d}});
     }
     if (method == "dap_symbol")

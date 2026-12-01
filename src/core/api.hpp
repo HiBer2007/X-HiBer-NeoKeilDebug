@@ -34,6 +34,8 @@ class Api
     Json start(const Json& params);
     Json status();
     Json vars_cached(const Json& params);
+    Json live_start(const Json& params);
+    Json live_stop();
     Json maybe_live(const std::vector<std::string>& exprs);
     void worker_loop();
     void live_loop();
@@ -59,6 +61,7 @@ class Api
     std::chrono::steady_clock::time_point last_request_{};
 
     DapProbe live_probe_;
+    std::mutex dap_mu_;
     std::thread live_thread_;
     std::atomic<bool> live_run_{false};
     std::mutex live_mu_;
@@ -66,6 +69,10 @@ class Api
     std::string live_sig_;
     std::string live_failed_sig_;
     Json live_snapshot_;
+    bool live_active_ = false;
+
+    SessionConfig last_cfg_;
+    bool have_cfg_ = false;
 };
 }  // namespace xh::debug
 

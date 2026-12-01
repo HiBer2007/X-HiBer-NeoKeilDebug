@@ -92,6 +92,8 @@ bool DapProbe::OpenV1(std::string* error, uint16_t vid, uint16_t pid)
     }
     struct hid_device_info* list = hid_enumerate(vid, pid);
     bool found = false;
+    /* 两轮：先按产品名精确匹配；产品名读不到时退回 vendor usage page 0xFF00 / usage 0x0001 */
+    for (int pass = 0; pass < 2 && !found; ++pass)
     for (struct hid_device_info* it = list; it != nullptr; it = it->next)
     {
         const std::string prod = w2u(it->product_string);
@@ -100,7 +102,15 @@ bool DapProbe::OpenV1(std::string* error, uint16_t vid, uint16_t pid)
                                low.find("cmsis") != std::string::npos ||
                                low.find("atk") != std::string::npos;
         const bool explicit_match = (vid != 0 && pid != 0);
-        if (!looks_dap && !explicit_match) continue;
+        const bool vendor_usage = (it->usage_page == 0xFF00 && it->usage == 0x0001);
+        if (pass == 0)
+        {
+            if (!looks_dap && !explicit_match) continue;
+        }
+        else if (!vendor_usage)
+        {
+            continue;
+        }
         hid_device* dev = hid_open_path(it->path);
         if (dev == nullptr) continue;
         handle_ = dev;
@@ -144,6 +154,15 @@ bool DapProbe::transfer(const std::vector<uint8_t>& out, std::vector<uint8_t>* i
     {
         if (error != nullptr) *error = "DAP 写入失败: " + w2u(hid_error(dev));
         return false;
+    }
+
+    /* 先排空可能残留的上一包应答，避免命令/应答错位 */
+    {
+        uint8_t junk[64];
+        for (int k = 0; k < 8; ++k)
+        {
+            if (hid_read_timeout(dev, junk, sizeof(junk), 0) <= 0) break;
+        }
     }
 
     std::vector<uint8_t> resp(64, 0);
@@ -243,7 +262,8 @@ bool DapProbe::ConnectSwd(uint32_t* idcode, std::string* error)
             return false;
         }
     }
-    exec({kDapSwjClock, 0x00, 0x00, 0x00, 0x00}, &resp, nullptr);
+    /* 0 Hz 会被固件当成非法时钟，实测必须给一个具体频率才能读到 IDCODE */
+    exec({kDapSwjClock, 0x40, 0x42, 0x0F, 0x00}, &resp, nullptr);  // 1 MHz
     exec({kDapTransferConfigure, 0x00, 0x64, 0x00, 0x64, 0x00}, &resp, nullptr);
 
     std::vector<uint8_t> ones(8, 0xFF);
@@ -274,7 +294,7 @@ bool DapProbe::ConnectSwd(uint32_t* idcode, std::string* error)
         if (error != nullptr) *error = "选择 AHB-AP 失败";
         return false;
     }
-    if (!write_reg(1, 0x00, 0x23000002))  // CSW
+    if (!write_reg(1, 0x00, 0x23000012))  // CSW
     {
         if (error != nullptr) *error = "写 AHB-AP CSW 失败";
         return false;
@@ -283,6 +303,14 @@ bool DapProbe::ConnectSwd(uint32_t* idcode, std::string* error)
     connected_ = true;
     if (idcode != nullptr) *idcode = id;
     return true;
+}
+
+bool DapProbe::Reinit(std::string* error)
+{
+    Close();
+    if (!Open(error)) return false;
+    uint32_t id = 0;
+    return ConnectSwd(&id, error);
 }
 
 bool DapProbe::ensure_connected(std::string* error)
@@ -297,44 +325,69 @@ bool DapProbe::ReadMem(uint32_t addr, uint32_t len, std::vector<uint8_t>* out,
 {
     out->clear();
     if (!ensure_connected(error)) return false;
-    if (!select_ap(0x00000000))
-    {
-        if (error != nullptr) *error = "选择 AHB-AP 失败";
-        return false;
-    }
-    if (!write_reg(1, 0x01, addr))
+    if (!write_reg(1, 0x01, addr))  // AP TAR
     {
         if (error != nullptr) *error = "写 TAR 失败";
         return false;
     }
 
-    uint32_t remaining = len;
-    while (remaining > 0)
+    /* 这颗 ATK 固件的 DAP_TransferBlock 不返回数据，改用单字 DAP_Transfer，
+     * 每包读 4 字节；DRW 读会自动递增 TAR。 */
+    while (out->size() < len)
     {
-        const uint32_t chunk = remaining > 1024 ? 1024 : remaining;
-        const uint16_t words = static_cast<uint16_t>(chunk / 4 + ((chunk % 4) ? 1 : 0));
-        std::vector<uint8_t> cmd = {kDapTransferBlock, 0x00, 0x0F};
-        cmd.push_back(static_cast<uint8_t>(words & 0xFF));
-        cmd.push_back(static_cast<uint8_t>((words >> 8) & 0xFF));
-
+        std::vector<uint8_t> cmd = {kDapTransfer, 0x00, 0x01, 0x0F};
         std::vector<uint8_t> resp;
         if (!exec(cmd, &resp, error)) return false;
-        if (resp.size() < 3 || resp[0] != kDapTransferBlock)
+        if (resp.size() < 7 || resp[0] != kDapTransfer || resp[1] != 0x01 ||
+            resp[2] != kAckOk)
         {
-            if (error != nullptr) *error = "DAP_TransferBlock 响应异常";
+            if (error != nullptr)
+            {
+                const int ack = resp.size() >= 3 ? resp[2] : -1;
+                *error = "DAP 读内存失败 (ack=" + std::to_string(ack) + ")";
+            }
             return false;
         }
-        const uint16_t got = static_cast<uint16_t>(resp[1] | (resp[2] << 8));
-        if (got == 0 || resp.size() < 3 + chunk)
-        {
-            if (error != nullptr) *error = "DAP 读内存失败 (count=" + std::to_string(got) + ")";
-            return false;
-        }
-        out->insert(out->end(), resp.begin() + 3, resp.begin() + 3 + static_cast<long>(chunk));
-        remaining -= chunk;
+        for (int i = 0; i < 4 && out->size() < len; ++i) out->push_back(resp[3 + i]);
     }
     return true;
 }
+bool DapProbe::WriteMem(uint32_t addr, uint32_t value, std::string* error)
+{
+    if (!ensure_connected(error)) return false;
+    if (!write_reg(1, 0x01, addr))  // TAR
+    {
+        if (error != nullptr) *error = "写 TAR 失败";
+        return false;
+    }
+    std::vector<uint8_t> cmd = {kDapTransfer, 0x00, 0x01, 0x0D};  // AP write DRW
+    cmd.push_back(static_cast<uint8_t>(value & 0xFF));
+    cmd.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+    cmd.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+    cmd.push_back(static_cast<uint8_t>((value >> 24) & 0xFF));
+    std::vector<uint8_t> resp;
+    if (!exec(cmd, &resp, error)) return false;
+    if (resp.size() < 3 || resp[0] != kDapTransfer || resp[2] != kAckOk)
+    {
+        if (error != nullptr) *error = "DAP 写内存失败";
+        return false;
+    }
+    return true;
+}
+
+bool DapProbe::ResumeIfHalted(std::string* error)
+{
+    constexpr uint32_t kDhcsr = 0xE000EDF0;
+    std::vector<uint8_t> buf;
+    if (!ReadMem(kDhcsr, 4, &buf, error)) return false;
+    const uint32_t v = static_cast<uint32_t>(buf[0]) | (static_cast<uint32_t>(buf[1]) << 8) |
+                       (static_cast<uint32_t>(buf[2]) << 16) |
+                       (static_cast<uint32_t>(buf[3]) << 24);
+    if ((v & 0x00000001u) == 0) return true;
+    if (!WriteMem(kDhcsr, 0xA0500001u, error)) return false;
+    return true;
+}
+
 }  // namespace xh::debug
 #else
 namespace xh::debug
@@ -357,5 +410,8 @@ bool DapProbe::write_reg(uint8_t, uint8_t, uint32_t) { return false; }
 bool DapProbe::read_reg(uint8_t, uint8_t, uint32_t*, std::string*) { return false; }
 bool DapProbe::select_ap(uint32_t) { return false; }
 bool DapProbe::ensure_connected(std::string*) { return false; }
+bool DapProbe::WriteMem(uint32_t, uint32_t, std::string* e) { if (e) *e = "仅支持 Windows"; return false; }
+bool DapProbe::ResumeIfHalted(std::string* e) { if (e) *e = "仅支持 Windows"; return false; }
+bool DapProbe::Reinit(std::string* e) { if (e) *e = "仅支持 Windows"; return false; }
 }  // namespace xh::debug
 #endif
