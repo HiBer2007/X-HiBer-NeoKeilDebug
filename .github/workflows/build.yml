@@ -1,0 +1,33 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Unit tests
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build -Recurse -Filter test_json_mi.exe | Select-Object -First 1
+          if (-not $exe) { throw "test_json_mi.exe not found" }
+          & $exe.FullName
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: neokeil-debug-win64
+          path: build/**/neokeil-debug.exe
+          if-no-files-found: warn
