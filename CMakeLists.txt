@@ -20,11 +20,17 @@ add_library(neokeil_core STATIC
     src/core/api.cpp
     src/core/mcp.cpp
     src/core/http_server.cpp
+    src/core/dap.cpp
+    src/core/elf.cpp
+    third_party/hidapi/hid.c
 )
-target_include_directories(neokeil_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(neokeil_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/hidapi
+)
 
 if(WIN32)
-    target_link_libraries(neokeil_core PUBLIC ws2_32)
+    target_link_libraries(neokeil_core PUBLIC ws2_32 hid setupapi)
 endif()
 
 # ------------------------------------------------------- embedded web assets

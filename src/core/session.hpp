@@ -63,6 +63,9 @@ class DebugSession
     /// 批量读取多个表达式；目标处于 running 时自动 暂停 -> 读取 -> 继续，
     /// 避免 SWD/GDB 在运行态读不到内存（值全空）。
     Json vars(const std::vector<std::string>& exprs, int depth = 1);
+
+    /// 解析标量监视表达式的 {addr,size,type}，供 DAP 零停机读取使用（会短暂停机一次）
+    Json resolve_live(const std::vector<std::string>& exprs);
     Json var_set(const std::string& expr, const std::string& value);
     Json registers();
     Json memory(const std::string& addr, int len);

@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "dap.hpp"
 #include "json.hpp"
 #include "session.hpp"
 
@@ -33,7 +34,17 @@ class Api
     Json start(const Json& params);
     Json status();
     Json vars_cached(const Json& params);
+    Json maybe_live(const std::vector<std::string>& exprs);
     void worker_loop();
+    void live_loop();
+
+    struct LiveItem
+    {
+        std::string expr;
+        std::string type;
+        unsigned addr = 0;
+        unsigned size = 0;
+    };
 
     DebugSession* session_ = nullptr;
     std::mutex mutex_;
@@ -46,6 +57,15 @@ class Api
     Json watch_snapshot_;
     std::atomic<bool> worker_run_{false};
     std::chrono::steady_clock::time_point last_request_{};
+
+    DapProbe live_probe_;
+    std::thread live_thread_;
+    std::atomic<bool> live_run_{false};
+    std::mutex live_mu_;
+    std::vector<LiveItem> live_items_;
+    std::string live_sig_;
+    std::string live_failed_sig_;
+    Json live_snapshot_;
 };
 }  // namespace xh::debug
 

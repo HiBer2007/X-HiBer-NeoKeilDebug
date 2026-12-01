@@ -1,5 +1,13 @@
 #include "api.hpp"
+
+#include "dap.hpp"
+#include "elf.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <cstdlib>
+#include <map>
+#include <vector>
 #include <filesystem>
 #include <fstream>
 
@@ -135,6 +143,70 @@ Json watches_save(const Json& items)
     return out;
 }
 } // namespace
+namespace
+{
+std::string lower_copy(std::string s)
+{
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string format_scalar(const std::string& type, const std::vector<uint8_t>& b, unsigned size)
+{
+    const std::string t = lower_copy(type);
+    char buf[96];
+    if ((t.find("float") != std::string::npos || t.find("fp32") != std::string::npos) && size == 4)
+    {
+        float v = 0;
+        std::memcpy(&v, b.data(), 4);
+        std::snprintf(buf, sizeof(buf), "%.6g", v);
+        return buf;
+    }
+    if (t.find("double") != std::string::npos && size == 8)
+    {
+        double v = 0;
+        std::memcpy(&v, b.data(), 8);
+        std::snprintf(buf, sizeof(buf), "%.6g", v);
+        return buf;
+    }
+    if (t.find("uint8") != std::string::npos || t == "bool" || t == "u8")
+        return std::to_string(static_cast<unsigned>(b[0]));
+    if (t.find("uint16") != std::string::npos)
+    {
+        uint16_t v = 0;
+        std::memcpy(&v, b.data(), 2);
+        return std::to_string(v);
+    }
+    if (t.find("uint32") != std::string::npos || t.find("unsigned int") != std::string::npos)
+    {
+        uint32_t v = 0;
+        std::memcpy(&v, b.data(), 4);
+        return std::to_string(v);
+    }
+    if (t.find("int8") != std::string::npos || t.find("char") != std::string::npos)
+        return std::to_string(static_cast<int>(static_cast<int8_t>(b[0])));
+    if (t.find("int16") != std::string::npos)
+    {
+        int16_t v = 0;
+        std::memcpy(&v, b.data(), 2);
+        return std::to_string(v);
+    }
+    if (size == 4)
+    {
+        int32_t v = 0;
+        std::memcpy(&v, b.data(), 4);
+        return std::to_string(v);
+    }
+    std::string hex;
+    for (uint8_t x : b)
+    {
+        std::snprintf(buf, sizeof(buf), "%02x", x);
+        hex += buf;
+    }
+    return hex;
+}
+}  // namespace
+
 Api::Api(DebugSession* session) : session_(session) {}
 
 Api::~Api()
@@ -142,6 +214,8 @@ Api::~Api()
     worker_run_ = false;
     worker_cv_.notify_all();
     if (worker_.joinable()) worker_.join();
+    live_run_ = false;
+    if (live_thread_.joinable()) live_thread_.join();
 }
 
 void Api::worker_loop()
@@ -180,6 +254,163 @@ void Api::worker_loop()
     }
 }
 
+Json Api::maybe_live(const std::vector<std::string>& exprs)
+{
+    std::string sig;
+    for (const auto& e : exprs)
+    {
+        sig += e;
+        sig.push_back('\x1f');
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        if (sig == live_sig_ && !live_items_.empty())
+        {
+            if (live_snapshot_.is_null())
+            {
+                Json d = Json::Object();
+                d["items"] = Json::Array();
+                Json out = Json::Object();
+                out["ok"] = true;
+                out["data"] = d;
+                out["pending"] = true;
+                out["live"] = true;
+                return out;
+            }
+            return live_snapshot_;
+        }
+        if (sig == live_failed_sig_) return Json();
+    }
+
+    if (session_ == nullptr) return Json();
+    Json resolved = session_->resolve_live(exprs);
+    if (!resolved["ok"].as_bool(false)) return Json();
+
+    const Json& items = resolved["data"];
+    std::vector<LiveItem> vec;
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        const Json& it = items[i];
+        if (!it["ok"].as_bool(false))
+        {
+            std::lock_guard<std::mutex> lk(live_mu_);
+            live_failed_sig_ = sig;
+            return Json();
+        }
+        LiveItem li;
+        li.expr = it["expr"].as_string();
+        li.type = it["type"].as_string();
+        li.addr = static_cast<unsigned>(it["addr"].as_int(0));
+        li.size = static_cast<unsigned>(it["size"].as_int(0));
+        vec.push_back(li);
+    }
+    if (vec.empty())
+    {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        live_failed_sig_ = sig;
+        return Json();
+    }
+
+    if (!live_probe_.opened())
+    {
+        std::string err;
+        if (!live_probe_.Open(&err))
+        {
+            std::lock_guard<std::mutex> lk(live_mu_);
+            live_failed_sig_ = sig;
+            return Json();
+        }
+    }
+
+    {
+        /* 用第一个地址做一次探活，读不到就退回 GDB，避免把死掉的 DAP 当成数据源 */
+        std::vector<uint8_t> probe_buf;
+        std::string probe_err;
+        if (vec.empty() || !live_probe_.ReadMem(vec[0].addr, vec[0].size, &probe_buf, &probe_err))
+        {
+            std::lock_guard<std::mutex> lk(live_mu_);
+            live_failed_sig_ = sig;
+            return Json();
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        live_items_ = std::move(vec);
+        live_sig_ = sig;
+        live_snapshot_ = Json();
+        if (!live_thread_.joinable())
+        {
+            live_run_ = true;
+            live_thread_ = std::thread([this] { live_loop(); });
+        }
+    }
+
+    Json d = Json::Object();
+    d["items"] = Json::Array();
+    Json out = Json::Object();
+    out["ok"] = true;
+    out["data"] = d;
+    out["pending"] = true;
+    out["live"] = true;
+    return out;
+}
+
+void Api::live_loop()
+{
+    while (live_run_)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        if (!live_run_) break;
+
+        std::vector<LiveItem> items;
+        {
+            std::lock_guard<std::mutex> lk(live_mu_);
+            items = live_items_;
+        }
+        if (items.empty()) continue;
+
+        Json arr = Json::Array();
+        for (const auto& it : items)
+        {
+            Json one = Json::Object();
+            Json data = Json::Object();
+            data["name"] = it.expr;
+            data["type"] = it.type;
+            data["children"] = Json::Array();
+            data["has_children"] = false;
+            std::vector<uint8_t> buf;
+            std::string err;
+            if (live_probe_.ReadMem(it.addr, it.size, &buf, &err))
+            {
+                data["value"] = format_scalar(it.type, buf, it.size);
+                one["ok"] = true;
+                one["data"] = data;
+            }
+            else
+            {
+                data["value"] = "";
+                one["ok"] = false;
+                one["error"] = err;
+                one["data"] = data;
+            }
+            arr.push_back(one);
+        }
+
+        Json snap = Json::Object();
+        Json d = Json::Object();
+        d["items"] = arr;
+        snap["ok"] = true;
+        snap["data"] = d;
+        snap["live"] = true;
+        {
+            std::lock_guard<std::mutex> lk(live_mu_);
+            live_snapshot_ = snap;
+        }
+    }
+}
+
 Json Api::vars_cached(const Json& params)
 {
     std::vector<std::string> exprs;
@@ -196,6 +427,11 @@ Json Api::vars_cached(const Json& params)
         out["ok"] = true;
         out["data"] = d;
         return out;
+    }
+
+    {
+        Json live = maybe_live(exprs);
+        if (!live.is_null()) return live;
     }
 
     bool start_worker = false;
@@ -272,6 +508,97 @@ Json Api::call(const std::string& method, const Json& params)
     if (method == "console")
         return session_->console_tail(static_cast<int>(params["max"].as_int(200)));
     if (method == "servers") return DebugSession::DetectServers();
+
+    if (method == "live_resolve")
+    {
+        std::vector<std::string> exprs;
+        const Json& arr = params["exprs"];
+        if (arr.is_array())
+        {
+            for (size_t i = 0; i < arr.size(); ++i) exprs.push_back(arr[i].as_string());
+        }
+        return session_->resolve_live(exprs);
+    }
+    if (method == "dap_list")
+    {
+        Json arr = Json::Array();
+        for (const auto& e : DapProbe::ListHid())
+        {
+            Json d = Json::Object();
+            d["vid"] = static_cast<long long>(e.vid);
+            d["pid"] = static_cast<long long>(e.pid);
+            d["product"] = e.product;
+            d["path"] = e.path;
+            arr.push_back(d);
+        }
+        return jobj({{"ok", Json(true)}, {"data", arr}});
+    }
+    if (method == "dap_info")
+    {
+        DapProbe probe;
+        std::string err;
+        if (!probe.Open(&err))
+        {
+            return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        }
+        Json d = Json::Object();
+        d["vendor"] = probe.vendor();
+        d["product"] = probe.product();
+        return jobj({{"ok", Json(true)}, {"data", d}});
+    }
+    if (method == "dap_read")
+    {
+        DapProbe probe;
+        std::string err;
+        uint32_t idcode = 0;
+        if (!probe.Open(&err)) return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        if (!probe.ConnectSwd(&idcode, &err))
+        {
+            return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        }
+        const uint32_t addr = static_cast<uint32_t>(params["addr"].as_int(0));
+        uint32_t len = static_cast<uint32_t>(params["len"].as_int(16));
+        if (len == 0 || len > 4096) len = 16;
+        std::vector<uint8_t> buf;
+        if (!probe.ReadMem(addr, len, &buf, &err))
+        {
+            return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        }
+        static const char* kHex = "0123456789abcdef";
+        std::string hex;
+        hex.reserve(buf.size() * 2);
+        for (uint8_t b : buf)
+        {
+            hex.push_back(kHex[b >> 4]);
+            hex.push_back(kHex[b & 0x0F]);
+        }
+        Json d = Json::Object();
+        d["addr"] = static_cast<long long>(addr);
+        d["len"] = static_cast<long long>(buf.size());
+        d["idcode"] = static_cast<long long>(idcode);
+        d["hex"] = hex;
+        return jobj({{"ok", Json(true)}, {"data", d}});
+    }
+    if (method == "dap_symbol")
+    {
+        std::map<std::string, ElfSymbol> syms;
+        std::string err;
+        if (!LoadElfSymbols(params["elf"].as_string(), &syms, &err))
+        {
+            return jobj({{"ok", Json(false)}, {"error", Json(err)}});
+        }
+        const std::string name = params["name"].as_string();
+        auto it = syms.find(name);
+        if (it == syms.end())
+        {
+            return jobj({{"ok", Json(false)}, {"error", Json("未找到符号: " + name)}});
+        }
+        Json d = Json::Object();
+        d["name"] = name;
+        d["addr"] = static_cast<long long>(it->second.addr);
+        d["size"] = static_cast<long long>(it->second.size);
+        return jobj({{"ok", Json(true)}, {"data", d}});
+    }
 
     return jobj({{"ok", Json(false)}, {"error", Json("unknown method: " + method)}});
 }

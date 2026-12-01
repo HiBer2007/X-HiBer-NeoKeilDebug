@@ -1,6 +1,7 @@
 #include "session.hpp"
 
 #include <chrono>
+#include <cstdlib>
 #include <functional>
 #include <cstdio>
 #include <cstring>
@@ -632,6 +633,87 @@ Json DebugSession::vars(const std::vector<std::string>& exprs, int depth)
     Json data = Json::Object();
     data["items"] = std::move(items);
     return ok(std::move(data));
+}
+
+Json DebugSession::resolve_live(const std::vector<std::string>& exprs)
+{
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
+    Pump();
+    bool resumed = false;
+    if (state_snapshot() == "running" && !non_stop_live_)
+    {
+        if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    }
+
+    Json arr = Json::Array();
+    for (const auto& e : exprs)
+    {
+        Json item = Json::Object();
+        item["expr"] = e;
+        MiRecord r;
+        std::string err;
+        if (!exec("-var-create - * " + quote_mi(e), &r, &err))
+        {
+            item["ok"] = false;
+            item["error"] = err.empty() ? "var-create 失败" : err;
+            arr.push_back(item);
+            continue;
+        }
+        const MiValue* name_v = r.payload.find("name");
+        const MiValue* type_v = r.payload.find("type");
+        const MiValue* num_v = r.payload.find("numchild");
+        const std::string var = (name_v != nullptr) ? name_v->as_string() : "";
+        const std::string type = (type_v != nullptr) ? type_v->as_string() : "";
+        const bool scalar = !(num_v != nullptr && num_v->as_string() != "0");
+
+        item["ok"] = false;
+        if (scalar)
+        {
+            MiRecord ar;
+            std::string aerr;
+            uint32_t addr = 0;
+            uint32_t size = 0;
+            bool have_addr = false;
+            if (exec("-data-evaluate-expression " + quote_mi("&(" + e + ")"), &ar, &aerr))
+            {
+                const MiValue* av = ar.payload.find("value");
+                const std::string text = (av != nullptr) ? av->as_string() : "";
+                const size_t p0 = text.find("0x");
+                if (p0 != std::string::npos)
+                {
+                    addr = static_cast<uint32_t>(std::strtoul(text.c_str() + p0, nullptr, 16));
+                    have_addr = addr != 0;
+                }
+            }
+            MiRecord sr;
+            std::string serr;
+            if (exec("-data-evaluate-expression " + quote_mi("sizeof(" + e + ")"), &sr, &serr))
+            {
+                const MiValue* sv = sr.payload.find("value");
+                if (sv != nullptr) size = static_cast<uint32_t>(std::strtoul(sv->as_string().c_str(), nullptr, 10));
+            }
+            if (have_addr && size > 0 && size <= 8)
+            {
+                item["ok"] = true;
+                item["type"] = type;
+                item["addr"] = static_cast<long long>(addr);
+                item["size"] = static_cast<long long>(size);
+            }
+            else
+            {
+                item["error"] = "无法解析地址/大小";
+            }
+        }
+        else
+        {
+            item["error"] = "非标量（结构体/数组）暂不支持零停机读取";
+        }
+        if (!var.empty()) exec("-var-delete " + var, &r, &err, 3000);
+        arr.push_back(item);
+    }
+
+    end_read(resumed);
+    return ok(arr);
 }
 
 Json DebugSession::var_tree_impl(const std::string& expr, int depth)
