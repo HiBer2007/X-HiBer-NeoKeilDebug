@@ -73,7 +73,11 @@ class Api
     bool stlink_mode_ = false;
     std::string live_transport_;
     unsigned dap_idcode_ = 0;
+    std::atomic<bool> dap_cached_{false};
+    std::atomic<bool> stlink_cached_{false};
+    std::atomic<bool> probe_scanned_{false};
     std::mutex dap_mu_;
+    std::mutex live_op_mu_;
     std::thread live_thread_;
     std::atomic<bool> live_run_{false};
     std::mutex live_mu_;

@@ -272,6 +272,9 @@ void DebugSession::Pump()
 
 Json DebugSession::status()
 {
+    /* 与 Stop()/Start() 串行：否则 live_start 里的 session_->Stop() 会把 gdb_ 置空，
+     * 而 UI 的状态轮询正在 Pump()，造成 use-after-free 崩溃。 */
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     Pump();
     Json s = Json::Object();
     s["started"] = started_.load();

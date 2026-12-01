@@ -67,6 +67,44 @@ namespace
 bool DapAvailableImpl();
 }
 
+namespace
+{
+std::string find_openocd()
+{
+    /* PATH 里找 */
+    const char* path = std::getenv("PATH");
+    if (path != nullptr)
+    {
+        std::string p(path);
+        size_t start = 0;
+        while (start <= p.size())
+        {
+            const size_t end = p.find(';', start);
+            std::string dir = p.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            if (!dir.empty())
+            {
+                std::filesystem::path exe = std::filesystem::path(dir) / "openocd.exe";
+                std::error_code ec;
+                if (std::filesystem::exists(exe, ec)) return exe.string();
+            }
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+    }
+    /* 常见安装位置 */
+    static const char* kCandidates[] = {
+        "D:\\Files\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "C:\\Program Files\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+    };
+    for (const char* c : kCandidates)
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(c, ec)) return c;
+    }
+    return "";
+}
+}  // namespace
+
 Json Api::start(const Json& params)
 {
     if (session_ == nullptr) return Json::Object();
@@ -76,6 +114,21 @@ Json Api::start(const Json& params)
     if (params.has("gdb")) cfg.gdb_path = params["gdb"].as_string();
     if (params.has("mode")) cfg.mode = params["mode"].as_string();
     if (params.has("server_cmd")) cfg.server_cmd = params["server_cmd"].as_string();
+    if (cfg.mode == "openocd" && cfg.server_cmd.empty())
+    {
+        /* 默认命令要按实际探针选 interface，否则 CMSIS-DAP 探针用 stlink.cfg 会连不上 */
+        const std::string oc = find_openocd();
+        if (oc.empty())
+        {
+            return jobj({{"ok", Json(false)},
+                         {"error", Json("找不到 openocd.exe：请安装 xpack-openocd 或在 server_cmd 里写全路径")}});
+        }
+        const char* iface = "interface/cmsis-dap.cfg";
+        if (!dap_cached_.load() && stlink_cached_.load()) iface = "interface/stlink.cfg";
+        cfg.server_cmd = "\"" + oc + "\" -f " + iface +
+                         " -f target/stm32f4x.cfg -c \"telnet_port disabled\" -c \"tcl_port disabled\""
+                         " -c \"gdb_port 3333\"";
+    }
     if (params.has("target")) cfg.target = params["target"].as_string();
     if (params.has("gdb_args")) cfg.gdb_args = params["gdb_args"].as_string();
     if (params.has("reset")) cfg.reset_on_connect = params["reset"].as_bool(true);
@@ -89,9 +142,16 @@ Json Api::start(const Json& params)
     }
     last_cfg_ = cfg;
     have_cfg_ = true;
+    probe_scanned_ = false;
     Json st = session_->status();
-    st["dap_available"] = DapAvailableImpl();
-    if (DapAvailableImpl())
+    if (!probe_scanned_.load())
+    {
+        dap_cached_ = DapAvailableImpl();
+        stlink_cached_ = StLinkProbe::Present();
+        probe_scanned_ = true;
+    }
+    st["dap_available"] = dap_cached_.load();
+    if (dap_cached_.load())
     {
         st["hint"] =
             "检测到 CMSIS-DAP 探针：可用 debug_live_start(live) 进入零停机观测"
@@ -632,6 +692,8 @@ bool Api::StartPyocdBridge(std::vector<LiveItem>& vec, const Json& params, std::
 
 Json Api::live_start(const Json& params)
 {
+    /* 串行化：UI 自动进入 / MCP 调用可能同时触发，并发 Stop/Open 会崩 */
+    std::lock_guard<std::mutex> op_lock(live_op_mu_);
     if (session_ == nullptr) return jobj({{"ok", Json(false)}, {"error", Json("会话未初始化")}});
     if (live_active_) return jobj({{"ok", Json(true)}, {"data", Json::Object()}});
     if (!have_cfg_ || (last_cfg_.mode != "openocd" && last_cfg_.mode != "stlink"))
@@ -678,8 +740,14 @@ Json Api::live_start(const Json& params)
     session_->Stop();
 
     std::string err;
-    const bool dap_ok = DapAvailableImpl();
-    const bool stlink_ok = StLinkProbe::Present();
+    if (!probe_scanned_.load())
+    {
+        dap_cached_ = DapAvailableImpl();
+        stlink_cached_ = StLinkProbe::Present();
+        probe_scanned_ = true;
+    }
+    const bool dap_ok = dap_cached_.load();
+    const bool stlink_ok = stlink_cached_.load();
     const std::string want = (params.has("transport") ? params["transport"].as_string() : std::string("auto"));
     const bool force_pyocd = (want == "pyocd");
     const bool force_stlink = (want == "stlink");
@@ -791,6 +859,7 @@ Json Api::live_start(const Json& params)
 
 Json Api::live_stop()
 {
+    std::lock_guard<std::mutex> op_lock(live_op_mu_);
     live_active_ = false;
     live_run_ = false;
     if (live_thread_.joinable()) live_thread_.join();
@@ -949,9 +1018,9 @@ Json Api::call(const std::string& method, const Json& params)
         d["sample_ms"] = watch_sample_ms_;
         d["allow_halt"] = allow_run_halt_.load();
         st["watch"] = d;
-        const bool dap = DapAvailableImpl();
+        const bool dap = dap_cached_.load();
         st["dap_available"] = dap;
-        st["stlink_available"] = StLinkProbe::Present();
+        st["stlink_available"] = stlink_cached_.load();
         if (dap && !live_active_)
         {
             st["hint"] =
