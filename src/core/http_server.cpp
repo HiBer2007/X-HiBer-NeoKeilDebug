@@ -223,33 +223,76 @@ void HttpServer::handle_client(intptr_t fd_raw)
     }
 
     size_t content_length = 0;
+    bool chunked = false;
     {
         std::string headers = request.substr(line_end + 2, header_end - line_end - 2);
         size_t pos = 0;
         while (pos < headers.size())
         {
             const size_t nl = headers.find("\r\n", pos);
-            const std::string line = headers.substr(pos, nl - pos);
-            if (line.size() > 15 && line[0] == 'C' && line.compare(0, 15, "Content-Length:") == 0)
+            std::string line = headers.substr(pos, (nl == std::string::npos) ? std::string::npos : nl - pos);
+            std::string lower = line;
+            for (auto& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (lower.compare(0, 15, "content-length:") == 0)
             {
                 content_length = static_cast<size_t>(std::atol(line.c_str() + 15));
+            }
+            else if (lower.compare(0, 18, "transfer-encoding:") == 0 &&
+                     lower.find("chunked") != std::string::npos)
+            {
+                chunked = true;
             }
             if (nl == std::string::npos) break;
             pos = nl + 2;
         }
     }
-    std::string body = request.substr(header_end + 4);
-    while (body.size() < content_length)
-    {
+
+    std::string body;
+    std::string raw = request.substr(header_end + 4);
+    auto read_more = [&]() -> bool {
 #ifdef _WIN32
         const int n = ::recv(fd, buf, sizeof(buf), 0);
 #else
         const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
 #endif
-        if (n <= 0) break;
-        body.append(buf, static_cast<size_t>(n));
+        if (n <= 0) return false;
+        raw.append(buf, static_cast<size_t>(n));
+        return true;
+    };
+
+    if (chunked)
+    {
+        /* HTTP/1.1 Transfer-Encoding: chunked（Node fetch / undici 默认） */
+        for (;;)
+        {
+            size_t eol = raw.find("\r\n");
+            while (eol == std::string::npos)
+            {
+                if (!read_more()) break;
+                eol = raw.find("\r\n");
+            }
+            if (eol == std::string::npos) break;
+            const size_t chunk_len = static_cast<size_t>(std::strtoul(raw.c_str(), nullptr, 16));
+            if (chunk_len == 0) break;
+            while (raw.size() < eol + 2 + chunk_len + 2)
+            {
+                if (!read_more()) break;
+            }
+            if (raw.size() < eol + 2 + chunk_len) break;
+            body.append(raw.substr(eol + 2, chunk_len));
+            raw.erase(0, eol + 2 + chunk_len + 2);
+        }
     }
-    if (body.size() > content_length) body.resize(content_length);
+    else
+    {
+        body = raw;
+        while (body.size() < content_length)
+        {
+            if (!read_more()) break;
+            body = raw;
+        }
+        if (body.size() > content_length) body.resize(content_length);
+    }
 
     const std::string clean_path = url_decode_path(path);
 

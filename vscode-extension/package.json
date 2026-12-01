@@ -2,7 +2,7 @@
   "name": "xh-neokeil-debug",
   "displayName": "X-HiBer NeoKeil Debug",
   "description": "Keil-like GDB debug panel: breakpoints, watch (structs/classes), registers, memory, instances, MCP",
-  "version": "0.1.11",
+  "version": "0.2.0",
   "publisher": "HiBer2007",
   "license": "MIT",
   "engines": {
@@ -21,7 +21,9 @@
     "onCommand:xhNeoKeil.openDebugPanel",
     "onCommand:xhNeoKeil.openScopePanel",
     "onCommand:xhNeoKeil.addPin",
-    "onCommand:xhNeoKeil.importLaunch"
+    "onCommand:xhNeoKeil.importLaunch",
+    "onDebug",
+    "onDebugResolve:neokeil"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -134,7 +136,131 @@
           "type": "webview"
         }
       ]
-    }
+    },
+    "debuggers": [
+      {
+        "type": "neokeil",
+        "label": "NeoKeil (GDB / OpenOCD / ST-Link)",
+        "languages": [],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "elf"
+            ],
+            "properties": {
+              "elf": {
+                "type": "string",
+                "description": "ELF 文件路径",
+                "default": "${workspaceFolder}/build/${workspaceFolderBasename}.elf"
+              },
+              "gdb": {
+                "type": "string",
+                "description": "gdb 路径（留空自动探测 STM32Cube）",
+                "default": ""
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "openocd",
+                  "stlink",
+                  "jlink",
+                  "attach",
+                  "custom",
+                  "local"
+                ],
+                "default": "openocd"
+              },
+              "serverCmd": {
+                "type": "string",
+                "description": "调试服务器命令（留空使用内置/自动探测）",
+                "default": ""
+              },
+              "target": {
+                "type": "string",
+                "default": "extended-remote localhost:3333"
+              },
+              "reset": {
+                "type": "boolean",
+                "default": true
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "elf"
+            ],
+            "properties": {
+              "elf": {
+                "type": "string"
+              },
+              "gdb": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "attach",
+                  "openocd",
+                  "stlink",
+                  "jlink",
+                  "custom",
+                  "local"
+                ],
+                "default": "attach"
+              },
+              "serverCmd": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string",
+                "default": "extended-remote localhost:3333"
+              },
+              "reset": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "neokeil",
+            "request": "launch",
+            "name": "NeoKeil: 调试 (OpenOCD)",
+            "elf": "${workspaceFolder}/build/${workspaceFolderBasename}.elf",
+            "mode": "openocd",
+            "target": "extended-remote localhost:3333",
+            "reset": true
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "NeoKeil: 调试 (OpenOCD)",
+            "body": {
+              "type": "neokeil",
+              "request": "launch",
+              "name": "NeoKeil: 调试 (OpenOCD)",
+              "elf": "${workspaceFolder}/build/${workspaceFolderBasename}.elf",
+              "mode": "openocd",
+              "target": "extended-remote localhost:3333",
+              "reset": true
+            }
+          },
+          {
+            "label": "NeoKeil: 附加 ST-LINK_gdbserver",
+            "body": {
+              "type": "neokeil",
+              "request": "attach",
+              "name": "NeoKeil: 附加 ST-Link",
+              "elf": "${workspaceFolder}/build/${workspaceFolderBasename}.elf",
+              "mode": "attach",
+              "target": "extended-remote localhost:61234",
+              "reset": false
+            }
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "package": "vsce package"

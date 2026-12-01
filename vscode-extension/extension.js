@@ -2,6 +2,7 @@ const vscode = require("vscode");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const { NeoKeilAdapter } = require("./dap");
 
 let panel = null;            // 调试面板（右）
 let scopePanel = null;       // FluxScope 面板（左）
@@ -69,6 +70,32 @@ function defaultServerCmd(mode) {
     return `"${d.openocd}" -s "${d.openocdScripts}" -f interface/stlink.cfg -f target/stm32f4x.cfg`;
   }
   return "";
+}
+
+async function rpcCall(port, method, params) {
+  const resp = await fetch(`http://127.0.0.1:${port}/api/rpc`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ method, params: params || {} }),
+  });
+  return resp.json();
+}
+
+async function startSessionWith(context, cfg) {
+  const port = await startBackend(context);
+  const d = detectedOrEmpty();
+  const r = await rpcCall(port, "start", {
+    elf: cfg.elf || "",
+    gdb: cfg.gdb || d.gdb || "",
+    mode: cfg.mode || "openocd",
+    server_cmd: cfg.server_cmd || "",
+    target: cfg.target || "extended-remote localhost:3333",
+    reset: cfg.reset !== false,
+  });
+  if (!r || !r.ok) throw new Error((r && r.error) || "启动调试会话失败");
+  if (statusItem) statusItem.text = "$(debug-alt) NeoKeil :" + port;
+  refreshWatchView(context);
+  return port;
 }
 
 function backendPath(context) {
@@ -559,6 +586,37 @@ function activate(context) {
 
   const provider = new WatchViewProvider(context);
   watchView = provider;
+
+  // VS Code “运行和调试”调试器（DAP in-process）
+  if (vscode.debug && vscode.debug.registerDebugAdapterDescriptorFactory) {
+    context.subscriptions.push(
+      vscode.debug.registerDebugAdapterDescriptorFactory("neokeil", {
+        createDebugAdapterDescriptor: (session) => {
+          const emitter = new vscode.EventEmitter();
+          const impl = new NeoKeilAdapter({
+            send: (m) => emitter.fire(m),
+            rpc: (method, params) => {
+              if (!backendPort) return Promise.resolve({ ok: false, error: "后端未启动" });
+              return rpcCall(backendPort, method, params);
+            },
+            startWith: (cfg) => startSessionWith(context, cfg),
+            disposeBackend: () => {},
+          });
+          const delegate = {
+            onDidSendMessage: emitter.event,
+            handleMessage: (msg) => {
+              impl.handleMessage(msg);
+            },
+            dispose: () => {
+              impl.dispose();
+              emitter.dispose();
+            },
+          };
+          return new vscode.DebugAdapterInlineImplementation(delegate);
+        },
+      })
+    );
+  }
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider("xhNeoKeil.watch", provider, {
       webviewOptions: { retainContextWhenHidden: true },
