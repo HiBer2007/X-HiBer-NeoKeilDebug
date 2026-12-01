@@ -61,6 +61,11 @@ Json Api::status()
     return session_->status();
 }
 
+namespace
+{
+bool DapAvailableImpl();
+}
+
 Json Api::start(const Json& params)
 {
     if (session_ == nullptr) return Json::Object();
@@ -83,7 +88,15 @@ Json Api::start(const Json& params)
     }
     last_cfg_ = cfg;
     have_cfg_ = true;
-    return session_->status();
+    Json st = session_->status();
+    st["dap_available"] = DapAvailableImpl();
+    if (DapAvailableImpl())
+    {
+        st["hint"] =
+            "检测到 CMSIS-DAP 探针：可用 debug_live_start(live) 进入零停机观测"
+            "（GDB 会断开、探针由 DAP 独占；关闭后自动重连）。";
+    }
+    return st;
 }
 
 
@@ -536,7 +549,10 @@ Json Api::live_start(const Json& params)
     d["transport"] = live_probe_.transport();
     d["idcode"] = static_cast<long long>(idcode);
     d["count"] = static_cast<long long>(items.size());
-    return jobj({{"ok", Json(true)}, {"data", d}});
+    d["notice"] =
+        "实时观测已开启：DAP 独占探针，板子全程不停机；GDB/openocd 已断开，"
+        "运行/暂停/单步不可用，调用 debug_live_stop 后自动重连。";
+    return jobj({{"ok", Json(true)}, {"data", d}, {"notice", d["notice"]}});
 }
 
 Json Api::live_stop()
@@ -689,6 +705,17 @@ Json Api::call(const std::string& method, const Json& params)
         d["sample_ms"] = watch_sample_ms_;
         d["allow_halt"] = allow_run_halt_.load();
         st["watch"] = d;
+        const bool dap = DapAvailableImpl();
+        st["dap_available"] = dap;
+        if (dap && !live_active_)
+        {
+            st["hint"] =
+                "检测到 CMSIS-DAP 探针：可用 debug_live_start 进入零停机观测（DAP 独占，GDB 断开）。";
+        }
+        else if (live_active_)
+        {
+            st["hint"] = "实时观测进行中：DAP 独占探针；debug_live_stop 可恢复 GDB。";
+        }
         return st;
     }
     if (method == "start") return start(params);
@@ -865,6 +892,22 @@ Json Api::call(const std::string& method, const Json& params)
     return jobj({{"ok", Json(false)}, {"error", Json("unknown method: " + method)}});
 }
 
+namespace
+{
+bool DapAvailableImpl()
+{
+    for (const auto& e : DapProbe::ListHid())
+    {
+        std::string low = e.product;
+        for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.find("dap") != std::string::npos || low.find("cmsis") != std::string::npos ||
+            low.find("atk") != std::string::npos)
+            return true;
+    }
+    return false;
+}
+}  // namespace
+
 Json Api::tools() const
 {
     Json tools = Json::Array();
@@ -902,6 +945,16 @@ Json Api::tools() const
                          schema_object(jobj({{"expr", prop("string", "Expression")},
                                              {"depth", prop("integer", "Tree depth (0-4)")}}),
                                        jarr({Json("expr")}))));
+    tools.push_back(tool(
+        "debug_live_start",
+        "Start zero-stall live watching through the CMSIS-DAP probe (probe is taken over; "
+        "GDB is disconnected while live). Only scalar expressions are supported.",
+        schema_object(jobj({{"exprs", prop("array", "Watch expressions, e.g. [\"chassis_balance.pitch\"]")}}),
+                      jarr({Json("exprs")}))));
+    tools.push_back(tool("debug_live_stop", "Stop live watching and reconnect GDB",
+                         schema_object(Json::Object())));
+    tools.push_back(tool("debug_live_state", "Query live watching state",
+                         schema_object(Json::Object())));
     tools.push_back(tool("debug_registers", "Read all CPU registers", schema_object(Json::Object())));
     tools.push_back(tool("debug_memory", "Read target memory as hex",
                          schema_object(jobj({{"addr", prop("string", "Address, e.g. 0x20000000")},

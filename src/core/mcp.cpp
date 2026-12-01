@@ -44,6 +44,9 @@ const char* ToolToApi(const std::string& tool)
     if (tool == "debug_break_list") return "break_list";
     if (tool == "debug_eval") return "eval";
     if (tool == "debug_var") return "var";
+    if (tool == "debug_live_start") return "live_start";
+    if (tool == "debug_live_stop") return "live_stop";
+    if (tool == "debug_live_state") return "live_state";
     if (tool == "debug_registers") return "registers";
     if (tool == "debug_memory") return "memory";
     if (tool == "debug_instances") return "instances";
