@@ -2,6 +2,10 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
+  // 集成到深色宿主（Debug Studio / VS Code）时通过 ?theme=dark 切换
+  if (new URLSearchParams(location.search).get("theme") === "dark") {
+    document.documentElement.classList.add("dark");
+  }
   const LS_KEY = "xh.neokeil.settings.v1";
   // 独立网页版为空；VS Code 插件里由扩展注入后端地址
   const API_BASE = window.XH_DEBUG_API || "";

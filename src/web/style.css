@@ -124,3 +124,37 @@ button.mini { padding: 0 4px; font-size: 11px; }
   padding: 2px 8px; background: var(--dark); border-top: 1px solid var(--border);
   font-size: 11px;
 }
+
+/* ---- 深色主题（?theme=dark，嵌入 Debug Studio / VS Code 深色主题时使用） ---- */
+html.dark { color-scheme: dark; }
+html.dark body { background: #14181e; color: #d9e2ec; }
+html.dark .titlebar { background: linear-gradient(#1b2028, #151a21); border-bottom-color: #2c3440; }
+html.dark .brand b { color: #4ea1ff; }
+html.dark .toolbar, html.dark .tabs, html.dark .statusbar { background: #20262f; border-color: #2c3440; }
+html.dark .toolbar button, html.dark .btn-row button, html.dark .panel button {
+  background: linear-gradient(#262e38, #1b2129); color: #d9e2ec; border-color: #39434f;
+}
+html.dark .toolbar button:hover, html.dark .btn-row button:hover, html.dark .panel button:hover { background: #2c3540; }
+html.dark button.primary { background: linear-gradient(#2d7dd2, #1d5fa8); color: #fff; }
+html.dark button.danger { background: linear-gradient(#d05046, #a8342b); color: #fff; }
+html.dark .sep { background: #39434f; }
+html.dark .left, html.dark .panel { background: #171c23; border-color: #2c3440; }
+html.dark .panel h3 { color: #cfd8e3; }
+html.dark .panel label { color: #aeb9c6; }
+html.dark input[type=text], html.dark select { background: #0f1319; color: #d9e2ec; border-color: #39434f; }
+html.dark .center { background: #11161c; }
+html.dark .tab { background: #262e38; color: #cfd8e3; border-color: #39434f; }
+html.dark .tab.active { background: #11161c; color: #fff; }
+html.dark .list, html.dark .tree, html.dark .grid-table { background: #0f1319; border-color: #2c3440; }
+html.dark .list .item { border-bottom-color: #1e252e; }
+html.dark .list .item:hover { background: #1b2531; }
+html.dark .tree .row { border-bottom-color: #1c232c; }
+html.dark .tree .row:hover { background: #17202a; }
+html.dark .tree .name { color: #c792ea; }
+html.dark .tree .type { color: #82aaff; }
+html.dark .grid-table .row { border-bottom-color: #1c232c; }
+html.dark .grid-table .row > span { border-right-color: #1c232c; }
+html.dark .dump { background: #0a0e13; color: #b7e0a8; border-color: #2c3440; }
+html.dark .led.off { background: #55606b; }
+html.dark .led.stopped { background: #e0a21a; }
+html.dark .led.running { background: #22b14c; }
