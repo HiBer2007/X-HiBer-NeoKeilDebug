@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "dap.hpp"
+#include "process.hpp"
 #include "json.hpp"
 #include "session.hpp"
 
@@ -31,15 +32,6 @@ class Api
     Json tools() const;
 
  private:
-    Json start(const Json& params);
-    Json status();
-    Json vars_cached(const Json& params);
-    Json live_start(const Json& params);
-    Json live_stop();
-    Json maybe_live(const std::vector<std::string>& exprs);
-    void worker_loop();
-    void live_loop();
-
     struct LiveItem
     {
         std::string expr;
@@ -47,6 +39,16 @@ class Api
         unsigned addr = 0;
         unsigned size = 0;
     };
+
+    Json start(const Json& params);
+    Json status();
+    Json vars_cached(const Json& params);
+    Json live_start(const Json& params);
+    bool StartPyocdBridge(std::vector<LiveItem>& vec, const Json& params, std::string* error);
+    Json live_stop();
+    Json maybe_live(const std::vector<std::string>& exprs);
+    void worker_loop();
+    void live_loop();
 
     DebugSession* session_ = nullptr;
     std::mutex mutex_;
@@ -64,6 +66,10 @@ class Api
     std::chrono::steady_clock::time_point last_request_{};
 
     DapProbe live_probe_;
+    std::unique_ptr<Process> pyocd_proc_;
+    bool pyocd_mode_ = false;
+    std::string live_transport_;
+    unsigned dap_idcode_ = 0;
     std::mutex dap_mu_;
     std::thread live_thread_;
     std::atomic<bool> live_run_{false};

@@ -1,6 +1,7 @@
 #include "api.hpp"
 
 #include "dap.hpp"
+#include "pyocd_bridge.inc"
 #include "elf.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -398,6 +399,64 @@ void Api::live_loop()
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         if (!live_run_) break;
 
+        if (pyocd_mode_)
+        {
+            std::string line;
+            if (!pyocd_proc_ || !pyocd_proc_->ReadLine(&line, 2000)) continue;
+            Json msg = Json::parse(line);
+            const Json& vals = msg["values"];
+            std::vector<LiveItem> snapshot_items;
+            {
+                std::lock_guard<std::mutex> lk(live_mu_);
+                snapshot_items = live_items_;
+            }
+            if (vals.is_array() && vals.size() == snapshot_items.size())
+            {
+                Json arr = Json::Array();
+                for (size_t i = 0; i < snapshot_items.size(); ++i)
+                {
+                    Json one = Json::Object();
+                    Json data = Json::Object();
+                    data["name"] = snapshot_items[i].expr;
+                    data["type"] = snapshot_items[i].type;
+                    data["children"] = Json::Array();
+                    data["has_children"] = false;
+                    if (vals[i]["ok"].as_bool(false))
+                    {
+                        const std::string hex = vals[i]["hex"].as_string();
+                        std::vector<uint8_t> buf;
+                        for (size_t k = 0; k + 1 < hex.size(); k += 2)
+                        {
+                            buf.push_back(static_cast<uint8_t>(
+                                std::strtoul(hex.substr(k, 2).c_str(), nullptr, 16)));
+                        }
+                        data["value"] = format_scalar(snapshot_items[i].type, buf,
+                                                      snapshot_items[i].size);
+                        one["ok"] = true;
+                        one["data"] = data;
+                    }
+                    else
+                    {
+                        data["value"] = "";
+                        one["ok"] = false;
+                        one["error"] = vals[i]["error"].as_string();
+                        one["data"] = data;
+                    }
+                    arr.push_back(one);
+                }
+                Json snap = Json::Object();
+                Json dd = Json::Object();
+                dd["items"] = arr;
+                snap["ok"] = true;
+                snap["data"] = dd;
+                snap["live"] = true;
+                snap["transport"] = "pyocd";
+                std::lock_guard<std::mutex> lk(live_mu_);
+                live_snapshot_ = snap;
+            }
+            continue;
+        }
+
         std::vector<LiveItem> items;
         {
             std::lock_guard<std::mutex> lk(live_mu_);
@@ -451,15 +510,88 @@ void Api::live_loop()
     }
 }
 
+namespace
+{
+std::string bridge_script_path()
+{
+    const char* tmp = std::getenv("TEMP");
+    std::filesystem::path dir = tmp != nullptr ? std::filesystem::path(tmp)
+                                               : std::filesystem::temp_directory_path();
+    const std::filesystem::path p = dir / "xh_pyocd_bridge.py";
+    std::ofstream out(p, std::ios::binary);
+    if (out) out << kPyocdBridgeScript;
+    return p.string();
+}
+
+std::string escape_cmd_arg(const std::string& s)
+{
+    std::string out;
+    for (char c : s)
+    {
+        if (c == '"') out += "\\\"";
+        else out.push_back(c);
+    }
+    return out;
+}
+}  // namespace
+
+bool Api::StartPyocdBridge(std::vector<LiveItem>& vec, const Json& params, std::string* error)
+{
+    std::string python = (params.has("python") ? params["python"].as_string() : std::string("python"));
+    const std::string script = bridge_script_path();
+
+    Json items = Json::Array();
+    for (const auto& li : vec)
+    {
+        Json o = Json::Object();
+        o["addr"] = static_cast<long long>(li.addr);
+        o["size"] = static_cast<long long>(li.size);
+        items.push_back(o);
+    }
+    std::string cmd = "\"" + python + "\" -u \"" + script + "\" --items \"" +
+                      escape_cmd_arg(items.dump()) + "\" --interval 200";
+    const std::string probe = (params.has("probe") ? params["probe"].as_string() : std::string());
+    if (!probe.empty()) cmd += " --unique-id \"" + escape_cmd_arg(probe) + "\"";
+    const std::string target = (params.has("target_override") ? params["target_override"].as_string() : std::string());
+    if (!target.empty()) cmd += " --target \"" + escape_cmd_arg(target) + "\"";
+
+    auto proc = std::make_unique<Process>();
+    if (!proc->Start(cmd, error)) return false;
+    for (int i = 0; i < 60; ++i)
+    {
+        std::string line;
+        if (!proc->ReadLine(&line, 500)) continue;
+        if (line.find("READY") != std::string::npos)
+        {
+            pyocd_proc_ = std::move(proc);
+            pyocd_mode_ = true;
+            live_transport_ = "pyocd";
+            return true;
+        }
+        Json msg = Json::parse(line);
+        if (msg.has("error"))
+        {
+            if (error != nullptr) *error = msg["error"].as_string();
+            proc->Terminate();
+            proc->Wait();
+            return false;
+        }
+    }
+    proc->Terminate();
+    proc->Wait();
+    if (error != nullptr) *error = "pyOCD 桥启动超时（检查 python / pyocd 安装）";
+    return false;
+}
+
 Json Api::live_start(const Json& params)
 {
     if (session_ == nullptr) return jobj({{"ok", Json(false)}, {"error", Json("会话未初始化")}});
     if (live_active_) return jobj({{"ok", Json(true)}, {"data", Json::Object()}});
-    if (!have_cfg_ || last_cfg_.mode != "openocd")
+    if (!have_cfg_ || (last_cfg_.mode != "openocd" && last_cfg_.mode != "stlink"))
     {
         return jobj({{"ok", Json(false)},
-                     {"error", Json("实时观测需要 openocd 模式（这样才能释放探针）；"
-                                    "外部 GDB server / ST-Link 请用普通监视")}});
+                     {"error", Json("实时观测需要 openocd/stlink 模式（这样才能释放探针）；"
+                                    "外部 GDB server 请用普通监视")}});
     }
 
     std::vector<std::string> exprs;
@@ -499,30 +631,46 @@ Json Api::live_start(const Json& params)
     session_->Stop();
 
     std::string err;
-    if (!live_probe_.Open(&err))
-    {
-        if (have_cfg_) session_->Start(last_cfg_, &err);
-        return jobj({{"ok", Json(false)}, {"error", Json("DAP 不可用: " + err)}});
-    }
-    uint32_t idcode = 0;
-    if (!live_probe_.ConnectSwd(&idcode, &err))
-    {
-        live_probe_.Close();
-        if (have_cfg_) session_->Start(last_cfg_, &err);
-        return jobj({{"ok", Json(false)}, {"error", Json("SWD 连接失败: " + err)}});
-    }
-    std::vector<uint8_t> probe_buf;
-    if (!live_probe_.ReadMem(vec[0].addr, vec[0].size, &probe_buf, &err))
-    {
-        live_probe_.Close();
-        if (have_cfg_) session_->Start(last_cfg_, &err);
-        return jobj({{"ok", Json(false)}, {"error", Json("探活读取失败: " + err)}});
-    }
+    const bool dap_ok = DapAvailableImpl();
+    const std::string want = (params.has("transport") ? params["transport"].as_string() : std::string("auto"));
+    const bool use_pyocd = (want == "pyocd") || (!dap_ok && want != "dap");
 
+    if (use_pyocd)
     {
-        /* openocd 退出时内核可能仍是 halt，主动恢复运行，保证是"真·零停机" */
-        std::string rerr;
-        live_probe_.ResumeIfHalted(&rerr);
+        if (!StartPyocdBridge(vec, params, &err))
+        {
+            if (have_cfg_) session_->Start(last_cfg_, &err);
+            return jobj({{"ok", Json(false)}, {"error", Json("pyOCD 通道启动失败: " + err)}});
+        }
+    }
+    else
+    {
+        if (!live_probe_.Open(&err))
+        {
+            if (have_cfg_) session_->Start(last_cfg_, &err);
+            return jobj({{"ok", Json(false)}, {"error", Json("DAP 不可用: " + err)}});
+        }
+        uint32_t idcode = 0;
+        if (!live_probe_.ConnectSwd(&idcode, &err))
+        {
+            live_probe_.Close();
+            if (have_cfg_) session_->Start(last_cfg_, &err);
+            return jobj({{"ok", Json(false)}, {"error", Json("SWD 连接失败: " + err)}});
+        }
+        std::vector<uint8_t> probe_buf;
+        if (!live_probe_.ReadMem(vec[0].addr, vec[0].size, &probe_buf, &err))
+        {
+            live_probe_.Close();
+            if (have_cfg_) session_->Start(last_cfg_, &err);
+            return jobj({{"ok", Json(false)}, {"error", Json("探活读取失败: " + err)}});
+        }
+        {
+            /* openocd 退出时内核可能仍是 halt，主动恢复运行，保证是"真·零停机" */
+            std::string rerr;
+            live_probe_.ResumeIfHalted(&rerr);
+        }
+        live_transport_ = live_probe_.transport();
+        dap_idcode_ = idcode;
     }
 
     {
@@ -546,12 +694,12 @@ Json Api::live_start(const Json& params)
     }
 
     Json d = Json::Object();
-    d["transport"] = live_probe_.transport();
-    d["idcode"] = static_cast<long long>(idcode);
+    d["transport"] = live_transport_;
+    d["idcode"] = static_cast<long long>(dap_idcode_);
     d["count"] = static_cast<long long>(items.size());
-    d["notice"] =
-        "实时观测已开启：DAP 独占探针，板子全程不停机；GDB/openocd 已断开，"
-        "运行/暂停/单步不可用，调用 debug_live_stop 后自动重连。";
+    d["notice"] = "实时观测已开启（" + live_transport_ +
+                  "）：探针被独占，板子全程不停机；GDB/openocd 已断开，"
+                  "运行/暂停/单步不可用，调用 debug_live_stop 后自动重连。";
     return jobj({{"ok", Json(true)}, {"data", d}, {"notice", d["notice"]}});
 }
 
@@ -561,6 +709,14 @@ Json Api::live_stop()
     live_run_ = false;
     if (live_thread_.joinable()) live_thread_.join();
     live_probe_.Close();
+    pyocd_mode_ = false;
+    if (pyocd_proc_)
+    {
+        pyocd_proc_->CloseStdin();
+        pyocd_proc_->Terminate();
+        pyocd_proc_->Wait();
+        pyocd_proc_.reset();
+    }
     {
         std::lock_guard<std::mutex> lk(live_mu_);
         live_items_.clear();
@@ -949,7 +1105,11 @@ Json Api::tools() const
         "debug_live_start",
         "Start zero-stall live watching through the CMSIS-DAP probe (probe is taken over; "
         "GDB is disconnected while live). Only scalar expressions are supported.",
-        schema_object(jobj({{"exprs", prop("array", "Watch expressions, e.g. [\"chassis_balance.pitch\"]")}}),
+        schema_object(jobj({{"exprs", prop("array", "Watch expressions, e.g. [\"chassis_balance.pitch\"]")},
+                            {"transport", prop("string", "auto|dap|pyocd (default auto)")},
+                            {"python", prop("string", "Python executable for pyocd bridge")},
+                            {"probe", prop("string", "pyOCD probe unique id")},
+                            {"target_override", prop("string", "pyOCD target name, e.g. stm32f407vg")}}),
                       jarr({Json("exprs")}))));
     tools.push_back(tool("debug_live_stop", "Stop live watching and reconnect GDB",
                          schema_object(Json::Object())));
