@@ -624,6 +624,7 @@ Json DebugSession::memory(const std::string& addr, int len)
 
 Json DebugSession::instances(const std::string& filter, int max_results)
 {
+    if (max_results <= 0) max_results = 200;
     std::string cmd = "-symbol-info-variables";
     if (!filter.empty())
     {

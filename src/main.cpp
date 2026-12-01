@@ -44,6 +44,7 @@ void print_usage()
         "  --no-reset            do not reset/halt after connect\n"
         "  --mcp-stdio           also serve MCP over stdin/stdout\n"
         "  --open                open the UI in the default browser\n"
+        "  --version             show version\n"
         "  --help                show this help\n");
 }
 
@@ -72,6 +73,11 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
+        if (a == "--version" || a == "-V")
+        {
+            std::printf("xh-neokeil-debug 0.1.0\n");
+            return 0;
+        }
         if (a == "--help" || a == "-h")
         {
             print_usage();
