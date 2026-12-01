@@ -34,7 +34,7 @@
       });
       return await resp.json();
     } catch (e) {
-      return { ok: false, error: String(e) };
+      return { ok: false, error: "后端未就绪（" + (e && e.message ? e.message : e) + "）", network: true };
     }
   }
 
@@ -299,6 +299,7 @@
   }
 
   async function refreshBreakpoints() {
+    if (needSession($("bp-list"), "断点")) return;
     const r = await rpc("break_list");
     if (!r || !r.ok) {
       $("bp-list").innerHTML = '<div class="item"><span class="bad">' +
@@ -319,6 +320,7 @@
   }
 
   async function refreshInstances() {
+    if (needSession($("inst-list"), "实例")) return;
     const filter = $("inst-filter").value.trim();
     const r = await rpc("instances", { filter, max: 200 });
     if (!r || !r.ok) {
@@ -338,7 +340,20 @@
         .join("") || '<div class="item">（无匹配实例）</div>';
   }
 
+  function notConnectedHtml(msg) {
+    return '<div class="row"><span class="value">' + escapeHtml(msg) + "</span></div>";
+  }
+
+  function needSession(el, what) {
+    if (!S.status || !S.status.started) {
+      if (el) el.innerHTML = notConnectedHtml("未连接：请先在“连接设置”页连接目标后再查看" + what);
+      return true;
+    }
+    return false;
+  }
+
   async function readRegisters() {
+    if (needSession($("reg-table"), "寄存器")) return;
     const r = await rpc("registers");
     if (!r || !r.ok) {
       $("reg-table").innerHTML = '<div class="row"><span class="bad">' +
@@ -351,6 +366,7 @@
   }
 
   async function readMemory() {
+    if (needSession($("mem-dump"), "内存")) return;
     const r = await rpc("memory", { addr: $("mem-addr").value.trim(), len: parseInt($("mem-len").value, 10) || 64 });
     if (!r || !r.ok) {
       $("mem-dump").textContent = (r && r.error) || "不可用";
@@ -367,6 +383,7 @@
   }
 
   async function readStack() {
+    if (needSession($("stack-list"), "调用栈")) return;
     const r = await rpc("stack");
     if (!r || !r.ok) {
       $("stack-list").innerHTML = '<div class="item"><span class="bad">' +
@@ -379,6 +396,7 @@
   }
 
   async function readConsole() {
+    if (needSession($("console-out"), "控制台")) return;
     const r = await rpc("console", { max: 300 });
     if (!r || !r.ok) {
       $("console-out").textContent = (r && r.error) || "不可用";
