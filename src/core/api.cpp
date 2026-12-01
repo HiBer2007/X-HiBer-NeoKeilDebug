@@ -135,6 +135,98 @@ Json watches_save(const Json& items)
     return out;
 }
 } // namespace
+Api::Api(DebugSession* session) : session_(session) {}
+
+Api::~Api()
+{
+    worker_run_ = false;
+    worker_cv_.notify_all();
+    if (worker_.joinable()) worker_.join();
+}
+
+void Api::worker_loop()
+{
+    while (worker_run_)
+    {
+        {
+            std::unique_lock<std::mutex> lk(worker_mu_);
+            worker_cv_.wait_for(lk, std::chrono::milliseconds(700));
+            if (!worker_run_) break;
+        }
+
+        std::vector<std::string> exprs;
+        int depth = 1;
+        {
+            std::lock_guard<std::mutex> lk(worker_mu_);
+            /* 面板关闭 / 不再轮询 5 s 后停止采样，避免无意义的停机 */
+            if (watch_exprs_.empty()) continue;
+            const auto idle = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - last_request_)
+                                  .count();
+            if (idle > 5000)
+            {
+                watch_exprs_.clear();
+                continue;
+            }
+            exprs = watch_exprs_;
+            depth = watch_depth_;
+        }
+
+        Json snap = (session_ != nullptr) ? session_->vars(exprs, depth) : Json();
+        {
+            std::lock_guard<std::mutex> lk(worker_mu_);
+            watch_snapshot_ = std::move(snap);
+        }
+    }
+}
+
+Json Api::vars_cached(const Json& params)
+{
+    std::vector<std::string> exprs;
+    const Json& arr = params["exprs"];
+    if (arr.is_array())
+    {
+        for (size_t i = 0; i < arr.size(); ++i) exprs.push_back(arr[i].as_string());
+    }
+    if (exprs.empty())
+    {
+        Json d = Json::Object();
+        d["items"] = Json::Array();
+        Json out = Json::Object();
+        out["ok"] = true;
+        out["data"] = d;
+        return out;
+    }
+
+    bool start_worker = false;
+    {
+        std::lock_guard<std::mutex> lk(worker_mu_);
+        watch_exprs_ = exprs;
+        watch_depth_ = static_cast<int>(params["depth"].as_int(1));
+        last_request_ = std::chrono::steady_clock::now();
+        if (!worker_.joinable())
+        {
+            worker_run_ = true;
+            worker_ = std::thread([this] { worker_loop(); });
+            start_worker = true;
+        }
+    }
+    if (start_worker) worker_cv_.notify_all();
+
+    std::lock_guard<std::mutex> lk(worker_mu_);
+    if (watch_snapshot_.is_null())
+    {
+        Json d = Json::Object();
+        d["items"] = Json::Array();
+        Json out = Json::Object();
+        out["ok"] = true;
+        out["data"] = d;
+        out["pending"] = true;
+        return out;
+    }
+    return watch_snapshot_;
+}
+
 Json Api::call(const std::string& method, const Json& params)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -163,16 +255,7 @@ Json Api::call(const std::string& method, const Json& params)
     if (method == "var")
         return session_->var_tree(params["expr"].as_string(),
                                   static_cast<int>(params["depth"].as_int(2)));
-    if (method == "vars")
-    {
-        std::vector<std::string> exprs;
-        const Json& arr = params["exprs"];
-        if (arr.is_array())
-        {
-            for (size_t i = 0; i < arr.size(); ++i) exprs.push_back(arr[i].as_string());
-        }
-        return session_->vars(exprs, static_cast<int>(params["depth"].as_int(1)));
-    }
+    if (method == "vars") return vars_cached(params);
     if (method == "var_set")
         return session_->var_set(params["expr"].as_string(), params["value"].as_string());
     if (method == "watches_get") return watches_load();

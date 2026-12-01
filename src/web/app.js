@@ -15,6 +15,9 @@
     watches: [],
     watchVals: {},
     changed: {},
+    roots: [],
+    sub: {},
+    watchBusy: false,
     readonly: {},
     collapsed: {},
     breakpoints: [],
@@ -195,11 +198,18 @@
     );
   }
 
+  function effectiveKids(node, expr) {
+    const cached = S.sub[expr];
+    if (cached && Array.isArray(cached.children) && cached.children.length) return cached.children;
+    return node.children || [];
+  }
+
   function renderTree(node, level, parentExpr, branch) {
     const expr = exprJoin(parentExpr, node.name);
-    const kids = node.children || [];
+    const kids = effectiveKids(node, expr);
     const collapsed = !!S.collapsed[expr];
-    let html = watchRow(node.name, node.type, node.value, level, expr, level === 0 && parentExpr === null, kids.length > 0, collapsed, branch);
+    const hasKids = !!(node.has_children || kids.length);
+    let html = watchRow(node.name, node.type, node.value, level, expr, level === 0 && parentExpr === null, hasKids, collapsed, branch);
     if (!collapsed) {
       kids.forEach((c, i) => {
         const last = i === kids.length - 1;
@@ -211,9 +221,34 @@
 
   function collectVals(node, parentExpr, out) {
     const expr = exprJoin(parentExpr, node.name);
-    const kids = node.children || [];
+    const kids = effectiveKids(node, expr);
     if (!kids.length) out[expr] = node.value;
     else kids.forEach((c) => collectVals(c, expr, out));
+  }
+
+  function renderWatchTree() {
+    const box = $("watch-tree");
+    let html = "";
+    const vals = {};
+    for (const root of S.roots) {
+      if (!root) continue;
+      html += renderTree(root, 0, null, "");
+      collectVals(root, null, vals);
+    }
+    box.innerHTML = html || '<div class="row"><span class="value">（无数据）</span></div>';
+
+    const changed = {};
+    for (const k in vals) {
+      if (S.watchVals[k] !== undefined && S.watchVals[k] !== vals[k]) changed[k] = true;
+    }
+    S.watchVals = vals;
+    S.changed = changed;
+    box.querySelectorAll(".value.changed").forEach((el) => el.classList.add("flash"));
+    setTimeout(() => box.querySelectorAll(".value.flash").forEach((el) => el.classList.remove("flash")), 800);
+
+    bindValueEdit(box);
+    bindRemove(box);
+    bindToggle(box);
   }
 
   async function refreshWatch() {
@@ -221,42 +256,37 @@
     if (!S.watches.length) {
       box.innerHTML =
         '<div class="row"><span class="value">（还没有监视表达式：输入后点“添加”，双击值可修改）</span></div>';
+      S.roots = [];
       return;
     }
     if (!S.status.started) return;
     if (S.watchBusy) return;
     S.watchBusy = true;
     try {
-      const exprs = S.watches.slice(0, 16);
-      /* 一次 RPC 读完整张表：目标运行时后端会 暂停→读取→继续，只停一次 */
+      const rootExprs = S.watches.slice(0, 16);
+      /* 已展开的子节点也一起取，保证展开后数值持续刷新 */
+      const subExprs = Object.keys(S.sub).slice(0, 32);
+      const exprs = rootExprs.concat(subExprs);
       const batch = await rpc("vars", { exprs, depth: 1 });
       const items =
         batch && batch.ok && batch.data && Array.isArray(batch.data.items) ? batch.data.items : [];
-      let html = "";
-      const vals = {};
-      for (let i = 0; i < exprs.length; i++) {
-        const r = items[i] || { ok: false, error: (batch && batch.error) || "?" };
-        if (r && r.ok && r.data) {
-          html += renderTree(r.data, 0, null, "");
-          collectVals(r.data, null, vals);
-        } else {
-          html += watchRow(exprs[i], "", (r && r.error) || "?", 0, exprs[i], true);
-        }
+      if (!items.length && batch && batch.pending && S.roots.length) return;
+      S.roots = rootExprs.map((expr, i) => {
+        const r = items[i];
+        if (r && r.ok && r.data) return r.data;
+        return {
+          name: expr,
+          type: "",
+          value: (r && r.error) || "?",
+          has_children: false,
+          children: [],
+        };
+      });
+      for (let j = 0; j < subExprs.length; j++) {
+        const r = items[rootExprs.length + j];
+        if (r && r.ok && r.data) S.sub[subExprs[j]] = r.data;
       }
-      box.innerHTML = html || '<div class="row"><span class="value">（无数据）</span></div>';
-
-      const changed = {};
-      for (const k in vals) {
-        if (S.watchVals[k] !== undefined && S.watchVals[k] !== vals[k]) changed[k] = true;
-      }
-      S.watchVals = vals;
-      S.changed = changed;
-      box.querySelectorAll(".value.changed").forEach((el) => el.classList.add("flash"));
-      setTimeout(() => box.querySelectorAll(".value.flash").forEach((el) => el.classList.remove("flash")), 800);
-
-      bindValueEdit(box);
-      bindRemove(box);
-      bindToggle(box);
+      renderWatchTree();
     } finally {
       S.watchBusy = false;
     }
@@ -288,12 +318,17 @@
 
   function bindToggle(box) {
     box.querySelectorAll(".arrow[data-toggle]").forEach((el) => {
-      el.addEventListener("click", (ev) => {
+      el.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         const expr = el.dataset.toggle;
         S.collapsed[expr] = !S.collapsed[expr];
         saveSettings();
-        refreshWatch();
+        /* 没展开过的节点：按需单独取一层子节点（只停一次，且仅在用户点击时） */
+        if (!S.collapsed[expr] && !S.sub[expr]) {
+          const r = await rpc("var", { expr, depth: 1 });
+          if (r && r.ok && r.data) S.sub[expr] = r.data;
+        }
+        renderWatchTree();
       });
     });
   }

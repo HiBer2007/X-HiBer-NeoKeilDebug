@@ -63,6 +63,7 @@ Json DebugSession::fail(const std::string& message)
 bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
 {
     if (started_) return true;
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
 
     cfg_ = cfg;
     if (cfg_.elf.empty())
@@ -196,14 +197,22 @@ bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
         }
     }
 
+    /* 非停止模式（运行中读内存）在多数 GDB stub 上不可用，且会让 run 直接失败，
+     * 这里保持关闭；运行中观测走“短暂停机读取”。 */
+    non_stop_live_ = false;
+
     started_ = true;
-    state_ = "stopped";
-    stop_reason_ = "connect";
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        state_ = "stopped";
+        stop_reason_ = "connect";
+    }
     return true;
 }
 
 void DebugSession::Stop()
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     started_ = false;
     if (gdb_)
     {
@@ -215,7 +224,13 @@ void DebugSession::Stop()
         server_->Terminate();
         server_.reset();
     }
+    non_stop_live_ = false;
+    var_cache_.clear();
+    std::lock_guard<std::mutex> lk(state_mutex_);
     state_ = "disconnected";
+    stop_reason_.clear();
+    location_.clear();
+    read_halt_ = false;
 }
 
 void DebugSession::Pump()
@@ -223,6 +238,7 @@ void DebugSession::Pump()
     if (!gdb_) return;
     std::vector<MiRecord> events;
     gdb_->DrainEvents(&events);
+    std::lock_guard<std::mutex> lock(state_mutex_);
     for (const auto& ev : events)
     {
         if (ev.is_async() && ev.cls == "stopped")
@@ -258,29 +274,29 @@ Json DebugSession::status()
     Pump();
     Json s = Json::Object();
     s["started"] = started_.load();
-    /* 读取期间的临时停机不要暴露给 UI，避免面板“已停止/运行中”闪烁 */
-    s["state"] = (read_halt_ && state_ == "stopped") ? "running" : state_;
     s["mode"] = cfg_.mode;
     s["elf"] = cfg_.elf;
     s["gdb"] = cfg_.gdb_path;
-    s["stop_reason"] = stop_reason_;
-    s["location"] = location_;
     s["error"] = last_error_;
-    if (gdb_ != nullptr)
     {
-        std::vector<MiRecord> ev;
-        gdb_->DrainEvents(&ev);
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        /* 读取期间的临时停机不要暴露给 UI，避免面板“已停止/运行中”闪烁 */
+        s["state"] = (read_halt_ && state_ == "stopped") ? "running" : state_;
+        s["stop_reason"] = stop_reason_;
+        s["location"] = location_;
     }
     return ok(s);
 }
 
 Json DebugSession::run()
 {
-    if (!started_) return fail("not started");
+    if (!started_.load()) return fail("not started");
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     Pump();
+    if (state_snapshot() == "running") return status();
     MiRecord r;
     std::string err;
-    if (state_ == "exited")
+    if (state_snapshot() == "exited")
     {
         first_run_ = true;
     }
@@ -294,38 +310,44 @@ Json DebugSession::run()
     {
         return fail("run failed: " + err);
     }
-    state_ = "running";
+    set_state("running");
     /* 给目标一点时间跑到断点，尽快把状态同步给 UI */
     for (int i = 0; i < 10; ++i)
     {
         sleep_ms(20);
         Pump();
-        if (state_ == "stopped" || state_ == "exited") break;
+        const std::string st = state_snapshot();
+        if (st == "stopped" || st == "exited") break;
     }
     return status();
 }
 
 Json DebugSession::pause()
 {
-    if (!started_) return fail("not started");
+    if (!started_.load()) return fail("not started");
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
+    Pump();
+    if (state_snapshot() != "running") return status();
     MiRecord r;
     std::string err;
     if (!exec("-exec-interrupt", &r, &err, 3000))
     {
         return fail("interrupt failed: " + err);
     }
-    for (int i = 0; i < 25; ++i)
+    for (int i = 0; i < 60; ++i)
     {
-        sleep_ms(20);
+        sleep_ms(5);
         Pump();
-        if (state_ == "stopped" || state_ == "exited") break;
+        const std::string st = state_snapshot();
+        if (st == "stopped" || st == "exited") break;
     }
     return status();
 }
 
 Json DebugSession::reset()
 {
-    if (!started_) return fail("not started");
+    if (!started_.load()) return fail("not started");
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     MiRecord r;
     std::string err;
     if (cfg_.mode == "local")
@@ -336,13 +358,18 @@ Json DebugSession::reset()
     {
         return fail("reset failed: " + err);
     }
-    state_ = "stopped";
-    stop_reason_ = "reset";
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        state_ = "stopped";
+        stop_reason_ = "reset";
+        read_halt_ = false;
+    }
     return status();
 }
 
 Json DebugSession::step_over()
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     MiRecord r;
     std::string err;
     if (!exec("-exec-next", &r, &err))
@@ -353,13 +380,15 @@ Json DebugSession::step_over()
     {
         sleep_ms(20);
         Pump();
-        if (state_ == "stopped" || state_ == "exited") break;
+        const std::string st = state_snapshot();
+        if (st == "stopped" || st == "exited") break;
     }
     return status();
 }
 
 Json DebugSession::step_in()
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     MiRecord r;
     std::string err;
     if (!exec("-exec-step", &r, &err))
@@ -370,13 +399,15 @@ Json DebugSession::step_in()
     {
         sleep_ms(20);
         Pump();
-        if (state_ == "stopped" || state_ == "exited") break;
+        const std::string st = state_snapshot();
+        if (st == "stopped" || st == "exited") break;
     }
     return status();
 }
 
 Json DebugSession::step_out()
 {
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     MiRecord r;
     std::string err;
     if (!exec("-exec-finish", &r, &err))
@@ -387,7 +418,8 @@ Json DebugSession::step_out()
     {
         sleep_ms(20);
         Pump();
-        if (state_ == "stopped" || state_ == "exited") break;
+        const std::string st = state_snapshot();
+        if (st == "stopped" || st == "exited") break;
     }
     return status();
 }
@@ -462,29 +494,45 @@ Json DebugSession::breakpoints()
     return ok(out);
 }
 
+std::string DebugSession::state_snapshot()
+{
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return state_;
+}
+
+void DebugSession::set_state(const std::string& state)
+{
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    state_ = state;
+}
+
 bool DebugSession::begin_read(bool* resumed)
 {
     if (resumed != nullptr) *resumed = false;
     if (!started_.load() || gdb_ == nullptr) return false;
 
     Pump();
-    if (state_ != "running") return true;
+    if (state_snapshot() != "running") return true;
 
-    /* 目标运行中时 GDB 读不到内存：变量值会全是空串。
-     * 这里临时停机读一次，再恢复运行（SWD 轮询监视就靠这个）。 */
+    /* 目标运行中时 GDB 读不到内存：临时停机读一次，读完恢复运行。 */
     MiRecord r;
     std::string err;
     if (!exec("-exec-interrupt", &r, &err, 3000)) return false;
 
-    read_halt_ = true;
-    for (int i = 0; i < 60; ++i)
     {
-        sleep_ms(10);
-        Pump();
-        if (state_ == "stopped" || state_ == "exited") break;
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        read_halt_ = true;
     }
-    if (state_ != "stopped")
+    for (int i = 0; i < 300; ++i)
     {
+        sleep_ms(2);
+        Pump();
+        const std::string st = state_snapshot();
+        if (st == "stopped" || st == "exited") break;
+    }
+    if (state_snapshot() != "stopped")
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
         read_halt_ = false;
         return false;
     }
@@ -495,57 +543,95 @@ bool DebugSession::begin_read(bool* resumed)
 void DebugSession::end_read(bool resumed)
 {
     if (!resumed) return;
-    read_halt_ = false;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        read_halt_ = false;
+    }
     MiRecord r;
     std::string err;
     if (exec("-exec-continue", &r, &err, 3000))
     {
-        state_ = "running";
+        set_state("running");
         Pump();
     }
 }
 
+namespace
+{
+bool all_ok(const Json& items)
+{
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        if (!items[i]["ok"].as_bool(false)) return false;
+    }
+    return true;
+}
+}  // namespace
+
 Json DebugSession::eval(const std::string& expr)
 {
-    std::lock_guard<std::mutex> lock(read_mutex_);
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
+    Pump();
     bool resumed = false;
-    if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    if (state_snapshot() == "running" && !non_stop_live_)
+    {
+        if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    }
     MiRecord r;
     std::string err;
-    if (!exec("-data-evaluate-expression " + quote_mi(expr), &r, &err))
+    bool got = exec("-data-evaluate-expression " + quote_mi(expr), &r, &err);
+    if (!got && state_snapshot() == "running" && non_stop_live_ && begin_read(&resumed))
     {
-        end_read(resumed);
-        return fail("eval failed: " + err);
+        got = exec("-data-evaluate-expression " + quote_mi(expr), &r, &err);
     }
+    end_read(resumed);
+    if (!got) return fail("eval failed: " + err);
     const MiValue* v = r.payload.find("value");
     Json data = Json::Object();
     data["expr"] = expr;
     data["value"] = (v != nullptr) ? v->as_string() : "";
-    end_read(resumed);
-    return ok(data);
+    return ok(std::move(data));
 }
 
 Json DebugSession::var_tree(const std::string& expr, int depth)
 {
-    std::lock_guard<std::mutex> lock(read_mutex_);
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
+    Pump();
     bool resumed = false;
-    if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    if (state_snapshot() == "running" && !non_stop_live_)
+    {
+        if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    }
     Json r = var_tree_impl(expr, depth);
+    if (!r["ok"].as_bool(false) && state_snapshot() == "running" && non_stop_live_ && begin_read(&resumed))
+    {
+        r = var_tree_impl(expr, depth);
+    }
     end_read(resumed);
     return r;
 }
 
 Json DebugSession::vars(const std::vector<std::string>& exprs, int depth)
 {
-    std::lock_guard<std::mutex> lock(read_mutex_);
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
+    Pump();
     bool resumed = false;
-    if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    if (state_snapshot() == "running" && !non_stop_live_)
+    {
+        if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    }
     Json items = Json::Array();
     for (const auto& e : exprs) items.push_back(var_tree_impl(e, depth));
+    if (state_snapshot() == "running" && non_stop_live_ && !all_ok(items) &&
+        begin_read(&resumed))
+    {
+        items = Json::Array();
+        for (const auto& e : exprs) items.push_back(var_tree_impl(e, depth));
+    }
     end_read(resumed);
     Json data = Json::Object();
     data["items"] = std::move(items);
-    return ok(data);
+    return ok(std::move(data));
 }
 
 Json DebugSession::var_tree_impl(const std::string& expr, int depth)
@@ -569,6 +655,7 @@ Json DebugSession::var_tree_impl(const std::string& expr, int depth)
     node["name"] = expr;
     node["type"] = (type_v != nullptr) ? type_v->as_string() : "";
     node["value"] = (value_v != nullptr) ? value_v->as_string() : "";
+    node["has_children"] = (numchild_v != nullptr) && (numchild_v->as_string() != "0");
     node["children"] = Json::Array();
 
     /* GDB 对 C++ 结构体/类会插入 public/protected/private 伪节点；
@@ -617,6 +704,7 @@ Json DebugSession::var_tree_impl(const std::string& expr, int depth)
 
                 const bool has_more =
                     (cnum != nullptr) && (cnum->as_string() != "0") && (cname != nullptr);
+                c["has_children"] = has_more;
                 if ((depth_left > 1) && has_more)
                 {
                     list_children(cname->as_string(), depth_left - 1, c["children"], 128);
@@ -670,7 +758,7 @@ Json DebugSession::var_set(const std::string& expr, const std::string& value)
 }
 Json DebugSession::registers()
 {
-    std::lock_guard<std::mutex> lock(read_mutex_);
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     bool resumed = false;
     if (!begin_read(&resumed)) return fail("未连接或目标忙");
     MiRecord names;
@@ -718,7 +806,7 @@ Json DebugSession::registers()
 Json DebugSession::memory(const std::string& addr, int len)
 {
     if (len <= 0 || len > 4096) len = 64;
-    std::lock_guard<std::mutex> lock(read_mutex_);
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     bool resumed = false;
     if (!begin_read(&resumed)) return fail("未连接或目标忙");
     MiRecord r;
@@ -795,7 +883,7 @@ Json DebugSession::instances(const std::string& filter, int max_results)
 
 Json DebugSession::stack()
 {
-    std::lock_guard<std::mutex> lock(read_mutex_);
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
     bool resumed = false;
     if (!begin_read(&resumed)) return fail("未连接或目标忙");
     MiRecord r;

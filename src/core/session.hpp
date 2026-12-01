@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "gdb.hpp"
@@ -83,6 +84,8 @@ class DebugSession
     /// 运行态读取前自动停机；返回 true 表示已停机并需要随后恢复运行。
     bool begin_read(bool* resumed);
     void end_read(bool resumed);
+    std::string state_snapshot();
+    void set_state(const std::string& state);
     bool exec(const std::string& cmd, MiRecord* out, std::string* err, int timeout = 10000);
     bool exec_console(const std::string& cmd, MiRecord* out, std::string* err, int timeout = 10000);
     void set_error(const std::string& message) { last_error_ = message; }
@@ -99,7 +102,10 @@ class DebugSession
     int run_token_ = 0;
     bool first_run_ = true;
     bool read_halt_ = false;   // 正在为读取而临时停机
-    std::mutex read_mutex_;    // 串行化 暂停->读取->继续
+    bool non_stop_live_ = false;  // 非停止模式可用时，运行中也能读内存（零停机）
+    std::mutex state_mutex_;   // 保护 state_ / stop_reason_ / location_ / read_halt_
+    std::recursive_mutex read_mutex_;  // 串行化 暂停->读取->继续，以及控制操作
+    std::unordered_map<std::string, std::string> var_cache_;  // expr -> gdb var object
     std::string last_error_;
 };
 }  // namespace xh::debug
