@@ -20,6 +20,57 @@ function output() {
   return log;
 }
 
+/* ---------- STM32Cube for VS Code / CubeCLT 工具链自动探测 ---------- */
+function detectCubeBundles() {
+  const base = path.join(process.env.LOCALAPPDATA || "", "stm32cube", "bundles");
+  const found = { gdb: "", stlinkServer: "", cubeProgrammer: "", openocd: "", openocdScripts: "" };
+  const exe = (name) => (process.platform === "win32" ? name + ".exe" : name);
+  const list = (dir) => {
+    try {
+      return fs.readdirSync(dir);
+    } catch (e) {
+      return [];
+    }
+  };
+  const pick = (bundle, relParts) => {
+    for (const version of list(path.join(base, bundle))) {
+      const p = path.join(base, bundle, version, ...relParts);
+      if (fs.existsSync(p)) return p;
+    }
+    return "";
+  };
+  found.gdb = pick("gnu-tools-for-stm32", ["bin", exe("arm-none-eabi-gdb")]);
+  found.stlinkServer = pick("stlink-gdbserver", ["bin", exe("ST-LINK_gdbserver")]);
+  found.cubeProgrammer = pick("programmer", ["bin", exe("STM32_Programmer_CLI")]);
+  if (found.cubeProgrammer) found.cubeProgrammer = path.dirname(found.cubeProgrammer);
+  found.openocd =
+    pick("openocd-gdbserver", ["bin", exe("openocd")]) || pick("openocd", ["bin", exe("openocd")]);
+  found.openocdScripts =
+    pick("openocd-gdbserver", ["share", "openocd", "scripts"]) ||
+    pick("openocd", ["share", "openocd", "scripts"]);
+  if (found.openocdScripts) found.openocdScripts = path.dirname(path.dirname(found.openocdScripts));
+  return found;
+}
+
+let detected = null;
+function detectedOrEmpty() {
+  if (detected) return detected;
+  const cfg = vscode.workspace.getConfiguration("xhNeoKeil");
+  detected = cfg.get("autoDetect", true) ? detectCubeBundles() : { gdb: "", stlinkServer: "", cubeProgrammer: "", openocd: "", openocdScripts: "" };
+  return detected;
+}
+
+function defaultServerCmd(mode) {
+  const d = detectedOrEmpty();
+  if (mode === "stlink" && d.stlinkServer) {
+    return `"${d.stlinkServer}" -p 61234 -e -cp "${d.cubeProgrammer}"`;
+  }
+  if (mode === "openocd" && d.openocd) {
+    return `"${d.openocd}" -s "${d.openocdScripts}" -f interface/stlink.cfg -f target/stm32f4x.cfg`;
+  }
+  return "";
+}
+
 function backendPath(context) {
   const cfg = vscode.workspace.getConfiguration("xhNeoKeil");
   const configured = (cfg.get("backendPath") || "").trim();
@@ -41,10 +92,11 @@ function startBackend(context) {
       return;
     }
     const args = [];
+    const d = detectedOrEmpty();
     const elf = (cfg.get("elf") || "").trim();
-    const gdb = (cfg.get("gdb") || "").trim();
+    const gdb = (cfg.get("gdb") || "").trim() || d.gdb || "arm-none-eabi-gdb";
     const mode = (cfg.get("mode") || "openocd").trim();
-    const serverCmd = (cfg.get("serverCmd") || "").trim();
+    const serverCmd = (cfg.get("serverCmd") || "").trim() || defaultServerCmd(mode);
     const target = (cfg.get("target") || "").trim();
     const port = Number(cfg.get("port") || 0);
     if (elf) args.push("--elf", elf);
@@ -91,6 +143,58 @@ function startBackend(context) {
     });
     backend.on("error", (err) => reject(err));
   });
+}
+
+function stripJsonComments(text) {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+async function importLaunchConfig() {
+  const folders = vscode.workspace.workspaceFolders || [];
+  if (!folders.length) {
+    vscode.window.showErrorMessage("NeoKeil: 请先打开一个工程文件夹");
+    return;
+  }
+  const file = path.join(folders[0].uri.fsPath, ".vscode", "launch.json");
+  if (!fs.existsSync(file)) {
+    vscode.window.showErrorMessage("NeoKeil: 未找到 .vscode/launch.json");
+    return;
+  }
+  let data = null;
+  try {
+    data = JSON.parse(stripJsonComments(fs.readFileSync(file, "utf8")));
+  } catch (e) {
+    vscode.window.showErrorMessage("NeoKeil: launch.json 解析失败: " + e.message);
+    return;
+  }
+  const confs = (data.configurations || []).filter((c) => c && (c.executable || c.elf));
+  if (!confs.length) {
+    vscode.window.showErrorMessage("NeoKeil: launch.json 中没有带 executable/elf 的配置");
+    return;
+  }
+  let conf = confs[0];
+  if (confs.length > 1) {
+    const pick = await vscode.window.showQuickPick(
+      confs.map((c) => ({ label: c.name || c.executable || c.elf, conf: c })),
+      { placeHolder: "选择要导入的调试配置" }
+    );
+    if (!pick) return;
+    conf = pick.conf;
+  }
+  const cfg = vscode.workspace.getConfiguration("xhNeoKeil");
+  const target = vscode.ConfigurationTarget.Workspace;
+  const modeMap = { stlink: "stlink", openocd: "openocd", jlink: "jlink", external: "attach" };
+  const updates = [];
+  if (conf.executable || conf.elf) updates.push(["elf", conf.executable || conf.elf]);
+  if (conf.gdbPath) updates.push(["gdb", conf.gdbPath]);
+  if (conf.servertype) updates.push(["mode", modeMap[conf.servertype] || "attach"]);
+  for (const [k, v] of updates) {
+    await cfg.update(k, v, target);
+  }
+  output().appendLine("[import] " + JSON.stringify(updates));
+  vscode.window.showInformationMessage("NeoKeil: 已从 launch.json 导入 " + updates.length + " 项设置");
 }
 
 function messageHtml(text) {
@@ -446,6 +550,8 @@ function stopBackend() {
 function activate(context) {
   // 激活时就创建输出通道，使其出现在“输出”下拉列表（NeoKeil Debug）
   output().appendLine("[activate] X-HiBer NeoKeil Debug " + context.extension.packageJSON.version + " 已激活");
+  const d = detectedOrEmpty();
+  output().appendLine("[detect] gdb=" + (d.gdb || "-") + " stlink=" + (d.stlinkServer || "-") + " programmer=" + (d.cubeProgrammer || "-") + " openocd=" + (d.openocd || "-"));
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   statusItem.command = "xhNeoKeil.openWorkbench";
   statusItem.text = "$(circle-slash) NeoKeil";
@@ -505,6 +611,7 @@ function activate(context) {
     vscode.commands.registerCommand("xhNeoKeil.showOutput", () => {
       output().show(true);
     }),
+    vscode.commands.registerCommand("xhNeoKeil.importLaunch", () => importLaunchConfig()),
     vscode.commands.registerCommand("xhNeoKeil.addPin", async () => {
       const expr = await vscode.window.showInputBox({
         prompt: "要固定的表达式（如 chassis_balance.pitch）",

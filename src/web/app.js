@@ -149,10 +149,10 @@
     led.className =
       "led " +
       (state === "running" ? "running" : state === "stopped" ? "stopped" : state === "exited" ? "error" : "off");
-    $("state-text").textContent = zh[state] || state;
+    $("state-text").textContent = stateText;
     $("loc-text").textContent = st.location || "";
     $("sb-elf").textContent = st.elf || "";
-    if ($("conn-state")) $("conn-state").textContent = zh[state] || state;
+    if ($("conn-state")) $("conn-state").textContent = stateText;
     if ($("conn-loc")) $("conn-loc").textContent = st.location || "";
     if ($("conn-elf")) $("conn-elf").textContent = st.elf || "";
     if (st.error && !S.lastError) setMessage(st.error, true);

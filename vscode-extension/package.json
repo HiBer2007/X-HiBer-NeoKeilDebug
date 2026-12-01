@@ -2,7 +2,7 @@
   "name": "xh-neokeil-debug",
   "displayName": "X-HiBer NeoKeil Debug",
   "description": "Keil-like GDB debug panel: breakpoints, watch (structs/classes), registers, memory, instances, MCP",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "publisher": "HiBer2007",
   "license": "MIT",
   "engines": {
@@ -20,7 +20,8 @@
     "onCommand:xhNeoKeil.openWorkbench",
     "onCommand:xhNeoKeil.openDebugPanel",
     "onCommand:xhNeoKeil.openScopePanel",
-    "onCommand:xhNeoKeil.addPin"
+    "onCommand:xhNeoKeil.addPin",
+    "onCommand:xhNeoKeil.importLaunch"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -56,6 +57,10 @@
       {
         "command": "xhNeoKeil.addPin",
         "title": "NeoKeil: 固定监视表达式"
+      },
+      {
+        "command": "xhNeoKeil.importLaunch",
+        "title": "NeoKeil: 从 launch.json 导入 STM32Cube 调试配置"
       }
     ],
     "configuration": {
@@ -113,6 +118,11 @@
           "type": "string",
           "default": "",
           "description": "X-HiBer-DebugStudio.exe 路径（用于从 VS Code 启动桌面工作台）"
+        },
+        "xhNeoKeil.autoDetect": {
+          "type": "boolean",
+          "default": true,
+          "description": "自动探测 STM32Cube 扩展/CubeCLT 的 gdb、ST-LINK_gdbserver、CubeProgrammer、OpenOCD"
         }
       }
     },
