@@ -57,6 +57,9 @@ class Api
     std::vector<std::string> watch_exprs_;
     int watch_depth_ = 1;
     Json watch_snapshot_;
+    double watch_sample_ms_ = 0;
+    std::atomic<bool> allow_run_halt_{false};
+    std::chrono::steady_clock::time_point watch_sample_at_{};
     std::atomic<bool> worker_run_{false};
     std::chrono::steady_clock::time_point last_request_{};
 

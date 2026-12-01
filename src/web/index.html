@@ -60,6 +60,10 @@
           <button id="btn-watch-save" title="保存列表（下次打开自动恢复）">保存</button>
           <button id="btn-live" title="实时观测：DAP 独占探针，板子完全不停（需要 openocd 模式）">实时观测</button>
         </div>
+        <div class="btn-row">
+          <label class="rate"><input type="checkbox" id="chk-allow-halt"> 运行中读取（会短暂停机）</label>
+          <span id="watch-mode" class="hint"></span>
+        </div>
         <div class="tree-head"><span class="arrow"></span><span>名称</span><span>类型</span><span>值</span><span></span></div>
         <div id="watch-tree" class="tree"></div>
       </div>

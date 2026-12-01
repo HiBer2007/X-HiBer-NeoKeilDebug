@@ -635,6 +635,54 @@ Json DebugSession::vars(const std::vector<std::string>& exprs, int depth)
     return ok(std::move(data));
 }
 
+namespace
+{
+double ms_since(std::chrono::steady_clock::time_point t0)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+}  // namespace
+
+Json DebugSession::profile_vars(const std::vector<std::string>& exprs)
+{
+    std::lock_guard<std::recursive_mutex> lock(read_mutex_);
+    Pump();
+    const auto t_begin = std::chrono::steady_clock::now();
+    bool resumed = false;
+    if (state_snapshot() == "running" && !non_stop_live_)
+    {
+        if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    }
+    const double halt_ms = ms_since(t_begin);
+
+    Json items = Json::Array();
+    double sum_ms = 0;
+    for (const auto& e : exprs)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        Json tree = var_tree_impl(e, 1);
+        const double ms = ms_since(t0);
+        sum_ms += ms;
+        Json it = Json::Object();
+        it["expr"] = e;
+        it["ms"] = ms;
+        it["ok"] = tree["ok"].as_bool(false);
+        items.push_back(it);
+    }
+
+    const auto t_resume = std::chrono::steady_clock::now();
+    end_read(resumed);
+    const double resume_ms = ms_since(t_resume);
+
+    Json d = Json::Object();
+    d["halt_ms"] = halt_ms;
+    d["resume_ms"] = resume_ms;
+    d["expr_ms"] = sum_ms;
+    d["total_ms"] = halt_ms + sum_ms + resume_ms;
+    d["items"] = items;
+    return ok(d);
+}
+
 Json DebugSession::resolve_live(const std::vector<std::string>& exprs)
 {
     std::lock_guard<std::recursive_mutex> lock(read_mutex_);

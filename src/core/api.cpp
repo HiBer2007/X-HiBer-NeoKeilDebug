@@ -248,10 +248,29 @@ void Api::worker_loop()
             depth = watch_depth_;
         }
 
+        bool running = false;
+        if (session_ != nullptr)
+        {
+            const Json st = session_->status();
+            running = st["state"].as_string() == "running";
+        }
+        if (running && !live_active_ && !allow_run_halt_.load())
+        {
+            /* 目标在跑且未开“运行中读取”：不主动停机，保持监视值为空等状态 */
+            std::lock_guard<std::mutex> lk(worker_mu_);
+            watch_snapshot_ = Json();
+            continue;
+        }
+
+        const auto t0 = std::chrono::steady_clock::now();
         Json snap = (session_ != nullptr) ? session_->vars(exprs, depth) : Json();
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         {
             std::lock_guard<std::mutex> lk(worker_mu_);
             watch_snapshot_ = std::move(snap);
+            watch_sample_ms_ = ms;
+            watch_sample_at_ = std::chrono::steady_clock::now();
         }
     }
 }
@@ -560,6 +579,35 @@ Json Api::vars_cached(const Json& params)
     }
 
     {
+        bool running = false;
+        if (session_ != nullptr)
+        {
+            const Json st = session_->status();
+            running = st["state"].as_string() == "running";
+        }
+        if (running && !live_active_ && !allow_run_halt_.load())
+        {
+            Json cached;
+            {
+                std::lock_guard<std::mutex> lk(worker_mu_);
+                cached = watch_snapshot_;
+            }
+            if (!cached.is_null())
+            {
+                cached["hint"] = "目标运行中：当前显示的是暂停前的值（不停机读取）。";
+                cached["stale"] = true;
+                return cached;
+            }
+            Json d = Json::Object();
+            d["items"] = Json::Array();
+            Json out = Json::Object();
+            out["ok"] = true;
+            out["data"] = d;
+            out["hint"] = "目标运行中：默认不停机读取（避免卡顿）。可开启“运行中读取”或使用“实时观测”。";
+            return out;
+        }
+    }
+    {
         if (live_active_)
         {
             std::string sig;
@@ -626,7 +674,23 @@ Json Api::call(const std::string& method, const Json& params)
         return jobj({{"ok", Json(false)}, {"error", Json("no session")}});
     }
 
-    if (method == "status") return session_->status();
+    if (method == "set_allow_halt")
+    {
+        allow_run_halt_ = params["allow"].as_bool(false);
+        Json d = Json::Object();
+        d["allow"] = allow_run_halt_.load();
+        return jobj({{"ok", Json(true)}, {"data", d}});
+    }
+    if (method == "status")
+    {
+        Json st = session_->status();
+        Json d = Json::Object();
+        d["active"] = live_active_;
+        d["sample_ms"] = watch_sample_ms_;
+        d["allow_halt"] = allow_run_halt_.load();
+        st["watch"] = d;
+        return st;
+    }
     if (method == "start") return start(params);
     if (method == "stop")
     {
@@ -673,6 +737,16 @@ Json Api::call(const std::string& method, const Json& params)
         d["active"] = live_active_;
         d["count"] = static_cast<long long>(live_items_.size());
         return jobj({{"ok", Json(true)}, {"data", d}});
+    }
+    if (method == "profile_vars")
+    {
+        std::vector<std::string> exprs;
+        const Json& arr = params["exprs"];
+        if (arr.is_array())
+        {
+            for (size_t i = 0; i < arr.size(); ++i) exprs.push_back(arr[i].as_string());
+        }
+        return session_->profile_vars(exprs);
     }
     if (method == "live_resolve")
     {

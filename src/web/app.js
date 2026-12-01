@@ -19,6 +19,7 @@
     sub: {},
     watchBusy: false,
     live: false,
+    allowHalt: false,
     readonly: {},
     collapsed: {},
     breakpoints: [],
@@ -269,6 +270,10 @@
       const subExprs = Object.keys(S.sub).slice(0, 32);
       const exprs = rootExprs.concat(subExprs);
       const batch = await rpc("vars", { exprs, depth: 1 });
+      if (batch && batch.hint) {
+        const el = $("watch-mode");
+        if (el) { el.textContent = batch.hint; el.style.color = "#b7791f"; }
+      }
       const items =
         batch && batch.ok && batch.data && Array.isArray(batch.data.items) ? batch.data.items : [];
       if (!items.length && batch && batch.pending && S.roots.length) return;
@@ -538,6 +543,12 @@
     };
 
     $("btn-live").onclick = toggleLive;
+    $("chk-allow-halt").onchange = async (e) => {
+      S.allowHalt = !!e.target.checked;
+      await rpc("set_allow_halt", { allow: S.allowHalt }).catch(() => {});
+      updateWatchMode();
+      refreshWatch();
+    };
     $("btn-watch-add").onclick = () => { stopLiveThen(() => addWatch($("watch-input").value.trim())); };
     $("watch-input").addEventListener("keydown", (e) => {
       if (e.key === "Enter") stopLiveThen(() => addWatch($("watch-input").value.trim()));
@@ -582,6 +593,21 @@
     });
   }
 
+  function updateWatchMode() {
+    const el = $("watch-mode");
+    if (!el) return;
+    if (S.live) {
+      el.textContent = "采集模式：实时 DAP（板子不停机）";
+      el.style.color = "#2e9e5b";
+    } else if (S.allowHalt) {
+      el.textContent = "采集模式：GDB 停机读取（运行中会短暂停核）";
+      el.style.color = "#b7791f";
+    } else {
+      el.textContent = "采集模式：仅暂停时读取（运行中不停机）";
+      el.style.color = "#666";
+    }
+  }
+
   function renderLiveButton() {
     const b = $("btn-live");
     if (!b) return;
@@ -600,6 +626,7 @@
     if (!S.live) return;
     S.live = false;
     renderLiveButton();
+    updateWatchMode();
     await rpc("live_stop", {}).catch(() => {});
   }
 
@@ -624,6 +651,7 @@
     if (r && r.ok) {
       S.live = true;
       renderLiveButton();
+      updateWatchMode();
       setMessage(
         "实时观测已开启（" + (r.data.transport || "swd") + "，IDCODE 0x" +
           Number(r.data.idcode || 0).toString(16) + "），板子不停机",

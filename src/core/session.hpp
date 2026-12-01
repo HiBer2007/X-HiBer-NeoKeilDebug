@@ -64,6 +64,9 @@ class DebugSession
     /// 避免 SWD/GDB 在运行态读不到内存（值全空）。
     Json vars(const std::vector<std::string>& exprs, int depth = 1);
 
+    /// 诊断：逐表达式计时，找出刷新耗时最大的那一步
+    Json profile_vars(const std::vector<std::string>& exprs);
+
     /// 解析标量监视表达式的 {addr,size,type}，供 DAP 零停机读取使用（会短暂停机一次）
     Json resolve_live(const std::vector<std::string>& exprs);
     Json var_set(const std::string& expr, const std::string& value);
