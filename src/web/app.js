@@ -224,31 +224,42 @@
       return;
     }
     if (!S.status.started) return;
-    let html = "";
-    const vals = {};
-    for (const expr of S.watches.slice(0, 16)) {
-      const r = await rpc("var", { expr, depth: 1 });
-      if (r && r.ok && r.data) {
-        html += renderTree(r.data, 0, null, "");
-        collectVals(r.data, null, vals);
-      } else {
-        html += watchRow(expr, "", (r && r.error) || "?", 0, expr, true);
+    if (S.watchBusy) return;
+    S.watchBusy = true;
+    try {
+      const exprs = S.watches.slice(0, 16);
+      /* 一次 RPC 读完整张表：目标运行时后端会 暂停→读取→继续，只停一次 */
+      const batch = await rpc("vars", { exprs, depth: 1 });
+      const items =
+        batch && batch.ok && batch.data && Array.isArray(batch.data.items) ? batch.data.items : [];
+      let html = "";
+      const vals = {};
+      for (let i = 0; i < exprs.length; i++) {
+        const r = items[i] || { ok: false, error: (batch && batch.error) || "?" };
+        if (r && r.ok && r.data) {
+          html += renderTree(r.data, 0, null, "");
+          collectVals(r.data, null, vals);
+        } else {
+          html += watchRow(exprs[i], "", (r && r.error) || "?", 0, exprs[i], true);
+        }
       }
-    }
-    box.innerHTML = html || '<div class="row"><span class="value">（无数据）</span></div>';
+      box.innerHTML = html || '<div class="row"><span class="value">（无数据）</span></div>';
 
-    const changed = {};
-    for (const k in vals) {
-      if (S.watchVals[k] !== undefined && S.watchVals[k] !== vals[k]) changed[k] = true;
-    }
-    S.watchVals = vals;
-    S.changed = changed;
-    box.querySelectorAll(".value.changed").forEach((el) => el.classList.add("flash"));
-    setTimeout(() => box.querySelectorAll(".value.flash").forEach((el) => el.classList.remove("flash")), 800);
+      const changed = {};
+      for (const k in vals) {
+        if (S.watchVals[k] !== undefined && S.watchVals[k] !== vals[k]) changed[k] = true;
+      }
+      S.watchVals = vals;
+      S.changed = changed;
+      box.querySelectorAll(".value.changed").forEach((el) => el.classList.add("flash"));
+      setTimeout(() => box.querySelectorAll(".value.flash").forEach((el) => el.classList.remove("flash")), 800);
 
-    bindValueEdit(box);
-    bindRemove(box);
-    bindToggle(box);
+      bindValueEdit(box);
+      bindRemove(box);
+      bindToggle(box);
+    } finally {
+      S.watchBusy = false;
+    }
   }
 
   function bindValueEdit(box) {
@@ -420,7 +431,8 @@
   function startWatchTimer() {
     if (watchTimer) clearInterval(watchTimer);
     watchTimer = setInterval(() => {
-      if (S.status && S.status.state === "stopped" && activeTab() === "watch") refreshWatch();
+      /* 运行时也刷新：后端会自动 暂停→读→继续（SWD 读内存必须停机） */
+      if (S.status && S.status.started && activeTab() === "watch") refreshWatch();
     }, Math.max(120, S.rate));
   }
 

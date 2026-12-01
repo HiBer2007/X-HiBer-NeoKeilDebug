@@ -163,6 +163,16 @@ Json Api::call(const std::string& method, const Json& params)
     if (method == "var")
         return session_->var_tree(params["expr"].as_string(),
                                   static_cast<int>(params["depth"].as_int(2)));
+    if (method == "vars")
+    {
+        std::vector<std::string> exprs;
+        const Json& arr = params["exprs"];
+        if (arr.is_array())
+        {
+            for (size_t i = 0; i < arr.size(); ++i) exprs.push_back(arr[i].as_string());
+        }
+        return session_->vars(exprs, static_cast<int>(params["depth"].as_int(1)));
+    }
     if (method == "var_set")
         return session_->var_set(params["expr"].as_string(), params["value"].as_string());
     if (method == "watches_get") return watches_load();

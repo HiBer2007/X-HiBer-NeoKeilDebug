@@ -59,6 +59,9 @@ class DebugSession
 
     Json eval(const std::string& expr);
     Json var_tree(const std::string& expr, int depth = 2);
+    /// 批量读取多个表达式；目标处于 running 时自动 暂停 -> 读取 -> 继续，
+    /// 避免 SWD/GDB 在运行态读不到内存（值全空）。
+    Json vars(const std::vector<std::string>& exprs, int depth = 1);
     Json var_set(const std::string& expr, const std::string& value);
     Json registers();
     Json memory(const std::string& addr, int len);
@@ -76,6 +79,10 @@ class DebugSession
  private:
     Json ok(Json value = Json());
     Json fail(const std::string& message);
+    Json var_tree_impl(const std::string& expr, int depth);
+    /// 运行态读取前自动停机；返回 true 表示已停机并需要随后恢复运行。
+    bool begin_read(bool* resumed);
+    void end_read(bool resumed);
     bool exec(const std::string& cmd, MiRecord* out, std::string* err, int timeout = 10000);
     bool exec_console(const std::string& cmd, MiRecord* out, std::string* err, int timeout = 10000);
     void set_error(const std::string& message) { last_error_ = message; }
@@ -91,6 +98,8 @@ class DebugSession
     std::string location_;
     int run_token_ = 0;
     bool first_run_ = true;
+    bool read_halt_ = false;   // 正在为读取而临时停机
+    std::mutex read_mutex_;    // 串行化 暂停->读取->继续
     std::string last_error_;
 };
 }  // namespace xh::debug

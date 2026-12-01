@@ -162,10 +162,12 @@ bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
         MiRecord r;
         std::string cerr;
         bool connected = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (std::chrono::steady_clock::now() < deadline)
         {
-            if (exec("-target-select " + target, &r, &cerr, 1500))
+            /* ST-LINK_gdbserver 连接 + halt 实测约 2.1 s；旧值 1500 ms 必然超时，
+             * 导致 ST-Link / OpenOCD 等远程目标永远连不上。 */
+            if (exec("-target-select " + target, &r, &cerr, 15000))
             {
                 connected = true;
                 break;
@@ -185,7 +187,12 @@ bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
         }
         if (cfg_.reset_on_connect)
         {
-            exec_console("monitor reset halt", &r, &cerr, 5000);
+            /* ST-LINK_gdbserver 不认 "reset halt" 选项，退化为 "reset"；
+             * 失败也无妨：连接后目标本来就在复位向量处停住。 */
+            if (!exec_console("monitor reset halt", &r, &cerr, 5000))
+            {
+                exec_console("monitor reset", &r, &cerr, 5000);
+            }
         }
     }
 
@@ -251,7 +258,8 @@ Json DebugSession::status()
     Pump();
     Json s = Json::Object();
     s["started"] = started_.load();
-    s["state"] = state_;
+    /* 读取期间的临时停机不要暴露给 UI，避免面板“已停止/运行中”闪烁 */
+    s["state"] = (read_halt_ && state_ == "stopped") ? "running" : state_;
     s["mode"] = cfg_.mode;
     s["elf"] = cfg_.elf;
     s["gdb"] = cfg_.gdb_path;
@@ -454,22 +462,93 @@ Json DebugSession::breakpoints()
     return ok(out);
 }
 
+bool DebugSession::begin_read(bool* resumed)
+{
+    if (resumed != nullptr) *resumed = false;
+    if (!started_.load() || gdb_ == nullptr) return false;
+
+    Pump();
+    if (state_ != "running") return true;
+
+    /* 目标运行中时 GDB 读不到内存：变量值会全是空串。
+     * 这里临时停机读一次，再恢复运行（SWD 轮询监视就靠这个）。 */
+    MiRecord r;
+    std::string err;
+    if (!exec("-exec-interrupt", &r, &err, 3000)) return false;
+
+    read_halt_ = true;
+    for (int i = 0; i < 60; ++i)
+    {
+        sleep_ms(10);
+        Pump();
+        if (state_ == "stopped" || state_ == "exited") break;
+    }
+    if (state_ != "stopped")
+    {
+        read_halt_ = false;
+        return false;
+    }
+    if (resumed != nullptr) *resumed = true;
+    return true;
+}
+
+void DebugSession::end_read(bool resumed)
+{
+    if (!resumed) return;
+    read_halt_ = false;
+    MiRecord r;
+    std::string err;
+    if (exec("-exec-continue", &r, &err, 3000))
+    {
+        state_ = "running";
+        Pump();
+    }
+}
+
 Json DebugSession::eval(const std::string& expr)
 {
+    std::lock_guard<std::mutex> lock(read_mutex_);
+    bool resumed = false;
+    if (!begin_read(&resumed)) return fail("未连接或目标忙");
     MiRecord r;
     std::string err;
     if (!exec("-data-evaluate-expression " + quote_mi(expr), &r, &err))
     {
+        end_read(resumed);
         return fail("eval failed: " + err);
     }
     const MiValue* v = r.payload.find("value");
     Json data = Json::Object();
     data["expr"] = expr;
     data["value"] = (v != nullptr) ? v->as_string() : "";
+    end_read(resumed);
     return ok(data);
 }
 
 Json DebugSession::var_tree(const std::string& expr, int depth)
+{
+    std::lock_guard<std::mutex> lock(read_mutex_);
+    bool resumed = false;
+    if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    Json r = var_tree_impl(expr, depth);
+    end_read(resumed);
+    return r;
+}
+
+Json DebugSession::vars(const std::vector<std::string>& exprs, int depth)
+{
+    std::lock_guard<std::mutex> lock(read_mutex_);
+    bool resumed = false;
+    if (!begin_read(&resumed)) return fail("未连接或目标忙");
+    Json items = Json::Array();
+    for (const auto& e : exprs) items.push_back(var_tree_impl(e, depth));
+    end_read(resumed);
+    Json data = Json::Object();
+    data["items"] = std::move(items);
+    return ok(data);
+}
+
+Json DebugSession::var_tree_impl(const std::string& expr, int depth)
 {
     if (depth < 0) depth = 0;
     if (depth > 4) depth = 4;
@@ -591,15 +670,20 @@ Json DebugSession::var_set(const std::string& expr, const std::string& value)
 }
 Json DebugSession::registers()
 {
+    std::lock_guard<std::mutex> lock(read_mutex_);
+    bool resumed = false;
+    if (!begin_read(&resumed)) return fail("未连接或目标忙");
     MiRecord names;
     MiRecord values;
     std::string err;
     if (!exec("-data-list-register-names", &names, &err))
     {
+        end_read(resumed);
         return fail("register names failed: " + err);
     }
     if (!exec("-data-list-register-values x", &values, &err))
     {
+        end_read(resumed);
         return fail("register values failed: " + err);
     }
 
@@ -627,16 +711,21 @@ Json DebugSession::registers()
             out.push_back(reg);
         }
     }
+    end_read(resumed);
     return ok(out);
 }
 
 Json DebugSession::memory(const std::string& addr, int len)
 {
     if (len <= 0 || len > 4096) len = 64;
+    std::lock_guard<std::mutex> lock(read_mutex_);
+    bool resumed = false;
+    if (!begin_read(&resumed)) return fail("未连接或目标忙");
     MiRecord r;
     std::string err;
     if (!exec("-data-read-memory-bytes " + addr + " " + std::to_string(len), &r, &err))
     {
+        end_read(resumed);
         return fail("memory read failed: " + err);
     }
     Json out = Json::Object();
@@ -653,6 +742,7 @@ Json DebugSession::memory(const std::string& addr, int len)
         }
     }
     out["hex"] = hex;
+    end_read(resumed);
     return ok(out);
 }
 
@@ -705,10 +795,14 @@ Json DebugSession::instances(const std::string& filter, int max_results)
 
 Json DebugSession::stack()
 {
+    std::lock_guard<std::mutex> lock(read_mutex_);
+    bool resumed = false;
+    if (!begin_read(&resumed)) return fail("未连接或目标忙");
     MiRecord r;
     std::string err;
     if (!exec("-stack-list-frames", &r, &err))
     {
+        end_read(resumed);
         return fail("stack list failed: " + err);
     }
     Json out = Json::Array();
@@ -728,6 +822,7 @@ Json DebugSession::stack()
             out.push_back(f);
         }
     }
+    end_read(resumed);
     return ok(out);
 }
 
