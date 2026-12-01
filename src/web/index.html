@@ -16,7 +16,14 @@
     <span id="loc-text" class="mono"></span>
   </div>
 
-  <div class="toolbar">
+  <div class="pagebar">
+  <button class="pagebtn active" data-page="monitor">监看</button>
+  <button class="pagebtn" data-page="conn">连接设置</button>
+  <span class="spacer"></span>
+  <span id="page-hint" class="mono"></span>
+</div>
+
+<div class="toolbar">
     <button id="btn-run" title="运行 / 继续 (F5)">▶ 运行</button>
     <button id="btn-pause" title="暂停 (F6)">⏸ 暂停</button>
     <button id="btn-reset" title="复位并暂停">⟲ 复位</button>
@@ -31,49 +38,8 @@
     <label class="rate">刷新 <select id="set-rate"><option value="200">200 ms</option><option value="500">500 ms</option><option value="1000">1 s</option><option value="2000">2 s</option></select></label>
   </div>
 
-  <div class="main">
-    <aside class="left">
-      <section class="panel">
-        <h3>会话</h3>
-        <label>ELF <input id="set-elf" type="text" placeholder="K:/.../firmware.elf（固件 ELF）"></label>
-        <label>GDB <input id="set-gdb" type="text" placeholder="gdb / arm-none-eabi-gdb"></label>
-        <label>模式
-          <select id="set-mode">
-            <option value="attach">attach (已有 gdbserver)</option>
-            <option value="openocd">openocd (ST-Link/DAP)</option>
-            <option value="stlink">ST-LINK_gdbserver</option>
-            <option value="jlink">J-Link GDB Server</option>
-            <option value="custom">custom</option>
-            <option value="local">local (本机程序)</option>
-          </select>
-        </label>
-        <label>服务器命令 <input id="set-server" type="text" placeholder="留空使用内置默认"></label>
-        <label>目标 <input id="set-target" type="text" placeholder="extended-remote localhost:3333"></label>
-        <label class="row"><input id="set-reset" type="checkbox" checked> 连接后复位并暂停</label>
-        <div class="btn-row">
-          <button id="btn-start" class="primary">连接</button>
-          <button id="btn-servers">检测</button>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h3>断点 <button id="btn-bp-refresh" class="mini">⟳</button></h3>
-        <div class="btn-row">
-          <input id="bp-input" type="text" placeholder="文件.c:123 / 函数名 / *0x8000000">
-          <button id="btn-bp-add">+</button>
-        </div>
-        <div id="bp-list" class="list"></div>
-      </section>
-
-      <section class="panel grow">
-        <h3>实例（全局对象） <button id="btn-inst-refresh" class="mini">⟳</button></h3>
-        <div class="btn-row">
-          <input id="inst-filter" type="text" placeholder="名称过滤，如 chassis_.* / g_">
-          <button id="btn-inst-search">🔍</button>
-        </div>
-        <div id="inst-list" class="list"></div>
-      </section>
-    </aside>
+  <div class="main page page-active" id="page-monitor">
+    
 
     <section class="center">
       <div class="tabs" id="tabs">
@@ -82,6 +48,8 @@
         <button class="tab" data-tab="memory">内存</button>
         <button class="tab" data-tab="stack">调用栈</button>
         <button class="tab" data-tab="console">控制台</button>
+        <button class="tab" data-tab="bp">断点</button>
+        <button class="tab" data-tab="inst">实例</button>
       </div>
 
       <div class="tabpane active" id="pane-watch">
@@ -118,9 +86,63 @@
         <div class="btn-row"><button id="btn-console-refresh">⟳ 刷新</button></div>
         <pre id="console-out" class="mono dump"></pre>
       </div>
-    </section>
+      <div class="tabpane" id="pane-bp">
+        <div class="btn-row">
+          <input id="bp-input" type="text" placeholder="文件.c:123 / 函数名 / *0x8000000">
+          <button id="btn-bp-add">+</button>
+          <button id="btn-bp-refresh" class="mini" title="刷新断点">⟳</button>
+        </div>
+        <div id="bp-list" class="list"></div>
+      </div>
+
+      <div class="tabpane" id="pane-inst">
+        <div class="btn-row">
+          <input id="inst-filter" type="text" placeholder="名称过滤，如 chassis_.* / g_">
+          <button id="btn-inst-search" title="搜索实例">🔍</button>
+          <button id="btn-inst-refresh" class="mini" title="刷新实例">⟳</button>
+        </div>
+        <div id="inst-list" class="list"></div>
+      </div>
+    
   </div>
 
+
+  <div class="page" id="page-conn">
+    <div class="conn-wrap">
+      <section class="panel conn-card">
+      <section class="panel">
+        <h3>会话</h3>
+        <label>ELF <input id="set-elf" type="text" placeholder="K:/.../firmware.elf（固件 ELF）"></label>
+        <label>GDB <input id="set-gdb" type="text" placeholder="gdb / arm-none-eabi-gdb"></label>
+        <label>模式
+          <select id="set-mode">
+            <option value="attach">attach (已有 gdbserver)</option>
+            <option value="openocd">openocd (ST-Link/DAP)</option>
+            <option value="stlink">ST-LINK_gdbserver</option>
+            <option value="jlink">J-Link GDB Server</option>
+            <option value="custom">custom</option>
+            <option value="local">local (本机程序)</option>
+          </select>
+        </label>
+        <label>服务器命令 <input id="set-server" type="text" placeholder="留空使用内置默认"></label>
+        <label>目标 <input id="set-target" type="text" placeholder="extended-remote localhost:3333"></label>
+        <label class="row"><input id="set-reset" type="checkbox" checked> 连接后复位并暂停</label>
+        
+      </section>
+        <div class="btn-row">
+          <button id="btn-start" class="primary">连接</button>
+          <button id="btn-servers">检测</button>
+          <button id="btn-stop-conn" class="danger" title="断开会话">断开会话</button>
+        </div>
+        <div class="conn-info">
+          <div><span class="k">状态</span><span id="conn-state">未连接</span></div>
+          <div><span class="k">位置</span><span id="conn-loc" class="mono"></span></div>
+          <div><span class="k">ELF</span><span id="conn-elf" class="mono"></span></div>
+        </div>
+        <p class="hint">OpenOCD / ST-LINK_gdbserver / J-Link 可由本面板自动拉起；attach 模式需先手动启动服务器。</p>
+      </section>
+    </div>
+  </div>
   <div class="statusbar">
     <span id="sb-msg">就绪</span>
     <span class="spacer"></span>

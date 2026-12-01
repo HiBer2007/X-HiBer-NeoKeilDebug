@@ -2,7 +2,7 @@
   "name": "xh-neokeil-debug",
   "displayName": "X-HiBer NeoKeil Debug",
   "description": "Keil-like GDB debug panel: breakpoints, watch (structs/classes), registers, memory, instances, MCP",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "publisher": "HiBer2007",
   "license": "MIT",
   "engines": {

@@ -152,6 +152,9 @@
     $("state-text").textContent = zh[state] || state;
     $("loc-text").textContent = st.location || "";
     $("sb-elf").textContent = st.elf || "";
+    if ($("conn-state")) $("conn-state").textContent = zh[state] || state;
+    if ($("conn-loc")) $("conn-loc").textContent = st.location || "";
+    if ($("conn-elf")) $("conn-elf").textContent = st.elf || "";
     if (st.error && !S.lastError) setMessage(st.error, true);
   }
 
@@ -394,6 +397,7 @@
 
   function bind() {
     $("btn-start").onclick = startSession;
+    $("btn-stop-conn").onclick = () => act("stop", {}, "会话已断开");
     $("btn-run").onclick = () => act("run", {}, "运行中");
     $("btn-pause").onclick = () => act("pause", {}, "已暂停");
     $("btn-reset").onclick = () => act("reset", {}, "已复位");
@@ -485,6 +489,8 @@
         if (tab.dataset.tab === "registers") readRegisters();
         if (tab.dataset.tab === "stack") readStack();
         if (tab.dataset.tab === "console") readConsole();
+        if (tab.dataset.tab === "bp") refreshBreakpoints();
+        if (tab.dataset.tab === "inst") refreshInstances();
         if (tab.dataset.tab === "watch") refreshWatch();
       };
     });
@@ -512,6 +518,20 @@
     refreshWatch();
   }
 
+  function bindPages() {
+    const key = "xh.neokeil.page";
+    const show = (page) => {
+      document.querySelectorAll(".pagebtn").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+      document.querySelectorAll("#app .page").forEach((p) => p.classList.toggle("page-active", p.id === "page-" + page));
+      localStorage.setItem(key, page);
+    };
+    document.querySelectorAll(".pagebtn").forEach((b) => {
+      b.onclick = () => show(b.dataset.page);
+    });
+    const fromUrl = new URLSearchParams(location.search).get("page");
+    show(fromUrl || localStorage.getItem(key) || "monitor");
+  }
+
   async function pollStatus() {
     if (S.busy) return;
     const r = await rpc("status");
@@ -524,6 +544,7 @@
   async function init() {
     loadSettings();
     bind();
+    bindPages();
     renderStatus();
     await loadWatchesFromBackend();
     refreshWatch();

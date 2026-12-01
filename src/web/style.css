@@ -240,3 +240,28 @@ html.dark .tree .row .branch { color: #5a6674; }
 html.dark .tree .row .arrow { color: #8b97a5; }
 html.dark .tree .row .del { color: #8b97a5; }
 html.dark .tree .row .value.changed { box-shadow: inset 0 0 0 1px #e0a21a; }
+/* ---- 两页：监看 / 连接设置 ---- */
+.pagebar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 8px;
+  background: var(--dark, #20262f);
+  border-bottom: 1px solid var(--border, #2c3440);
+}
+.pagebtn {
+  padding: 2px 12px; border-radius: 12px; cursor: pointer;
+  border: 1px solid var(--border, #2c3440);
+  background: transparent; color: inherit; font-size: 12px;
+}
+.pagebtn.active { background: #2d7dd2; border-color: #2d7dd2; color: #fff; }
+#app .page { display: none; flex: 1; min-height: 0; min-width: 0; }
+#app .page.page-active { display: flex; }
+#app #page-conn.page-active { flex-direction: column; overflow: auto; }
+.conn-wrap { display: flex; justify-content: center; padding: 12px; overflow: auto; width: 100%; box-sizing: border-box; }
+.conn-card { width: min(620px, 100%); }
+.conn-info { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.conn-info .k { display: inline-block; width: 44px; opacity: .7; }
+.conn-card .hint { opacity: .65; font-size: 11px; margin: 8px 0 0; }
+/* 工具栏按钮不被压缩/换行 */
+.toolbar button { flex: 0 0 auto; white-space: nowrap; }
+.toolbar .sep { flex: 0 0 auto; }
+.toolbar .rate { flex: 0 0 auto; }
