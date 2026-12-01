@@ -141,10 +141,21 @@
     const zh = {
       disconnected: "未连接",
       running: "运行中",
-      stopped: "已暂停",
+      stopped: "已停止",
       exited: "已退出",
       connected: "已连接",
     };
+    const reasonZh = {
+      "breakpoint-hit": "断点命中",
+      "end-stepping-range": "单步结束",
+      "function-finished": "函数返回",
+      "signal-received": "收到信号",
+      "watchpoint-trigger": "观察点命中",
+      "exited-normally": "正常退出",
+      "exited": "已退出",
+    };
+    const reason = (st.stop_reason && reasonZh[st.stop_reason]) || "";
+    const stateText = state === "stopped" ? ("已停止" + (reason ? " · " + reason : "")) : (zh[state] || state);
     const led = $("status-led");
     led.className =
       "led " +
