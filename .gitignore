@@ -1,0 +1,12 @@
+build/
+build-*/
+*.o
+*.obj
+*.a
+*.exe
+*.vsix
+node_modules/
+.vscode/
+dist/
+vscode-extension/media/
+vscode-extension/bin/

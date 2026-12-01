@@ -1,0 +1,82 @@
+{
+  "name": "xh-neokeil-debug",
+  "displayName": "X-HiBer NeoKeil Debug",
+  "description": "Keil-like GDB debug panel: breakpoints, watch (structs/classes), registers, memory, instances, MCP",
+  "version": "0.1.0",
+  "publisher": "HiBer2007",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:xhNeoKeil.open",
+    "onCommand:xhNeoKeil.start",
+    "onCommand:xhNeoKeil.stop"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "xhNeoKeil.open",
+        "title": "NeoKeil: 打开调试面板"
+      },
+      {
+        "command": "xhNeoKeil.start",
+        "title": "NeoKeil: 连接目标 (启动后端)"
+      },
+      {
+        "command": "xhNeoKeil.stop",
+        "title": "NeoKeil: 断开并停止后端"
+      }
+    ],
+    "configuration": {
+      "title": "X-HiBer NeoKeil Debug",
+      "properties": {
+        "xhNeoKeil.elf": {
+          "type": "string",
+          "default": "",
+          "description": "ELF 文件路径（固件或本机程序）"
+        },
+        "xhNeoKeil.gdb": {
+          "type": "string",
+          "default": "arm-none-eabi-gdb",
+          "description": "gdb 可执行文件路径"
+        },
+        "xhNeoKeil.mode": {
+          "type": "string",
+          "enum": ["attach", "openocd", "stlink", "jlink", "custom", "local"],
+          "default": "openocd",
+          "description": "调试服务器模式"
+        },
+        "xhNeoKeil.serverCmd": {
+          "type": "string",
+          "default": "",
+          "description": "自定义调试服务器命令行（留空用内置默认）"
+        },
+        "xhNeoKeil.target": {
+          "type": "string",
+          "default": "",
+          "description": "GDB remote target，例如 extended-remote localhost:3333"
+        },
+        "xhNeoKeil.port": {
+          "type": "number",
+          "default": 0,
+          "description": "HTTP 端口，0 表示自动分配"
+        },
+        "xhNeoKeil.backendPath": {
+          "type": "string",
+          "default": "",
+          "description": "neokeil-debug 可执行文件路径（留空使用插件内置 bin/）"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "vsce package"
+  },
+  "devDependencies": {}
+}
