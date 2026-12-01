@@ -180,3 +180,16 @@ html.dark .led.running { background: #22b14c; }
 .toolbar button, .btn-row button, .panel h3, .statusbar { white-space: nowrap; }
 .left { flex: 0 0 300px; width: 300px; }
 .center { min-width: 0; }
+/* 窄面板：会话与监视上下堆叠，避免内容被横向裁切 */
+.toolbar { flex-wrap: wrap; row-gap: 3px; }
+@media (max-width: 820px) {
+  .main { flex-direction: column; }
+  .left {
+    flex: 0 0 auto;
+    width: 100%;
+    max-height: 46%;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .center { flex: 1; min-height: 0; }
+}
