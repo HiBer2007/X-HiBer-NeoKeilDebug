@@ -2,7 +2,7 @@
   "name": "xh-neokeil-debug",
   "displayName": "X-HiBer NeoKeil Debug",
   "description": "Keil-like GDB debug panel: breakpoints, watch (structs/classes), registers, memory, instances, MCP",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "HiBer2007",
   "license": "MIT",
   "engines": {
@@ -15,7 +15,12 @@
   "activationEvents": [
     "onCommand:xhNeoKeil.open",
     "onCommand:xhNeoKeil.start",
-    "onCommand:xhNeoKeil.stop"
+    "onCommand:xhNeoKeil.stop",
+    "onView:xhNeoKeil.watch",
+    "onCommand:xhNeoKeil.openWorkbench",
+    "onCommand:xhNeoKeil.openDebugPanel",
+    "onCommand:xhNeoKeil.openScopePanel",
+    "onCommand:xhNeoKeil.addPin"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -35,6 +40,22 @@
       {
         "command": "xhNeoKeil.showOutput",
         "title": "NeoKeil: 显示输出日志"
+      },
+      {
+        "command": "xhNeoKeil.openWorkbench",
+        "title": "NeoKeil: 打开左右工作区（FluxScope | 调试）"
+      },
+      {
+        "command": "xhNeoKeil.openDebugPanel",
+        "title": "NeoKeil: 打开调试面板（右侧）"
+      },
+      {
+        "command": "xhNeoKeil.openScopePanel",
+        "title": "NeoKeil: 打开 FluxScope 面板（左侧）"
+      },
+      {
+        "command": "xhNeoKeil.addPin",
+        "title": "NeoKeil: 固定监视表达式"
       }
     ],
     "configuration": {
@@ -52,7 +73,14 @@
         },
         "xhNeoKeil.mode": {
           "type": "string",
-          "enum": ["attach", "openocd", "stlink", "jlink", "custom", "local"],
+          "enum": [
+            "attach",
+            "openocd",
+            "stlink",
+            "jlink",
+            "custom",
+            "local"
+          ],
           "default": "openocd",
           "description": "调试服务器模式"
         },
@@ -75,8 +103,27 @@
           "type": "string",
           "default": "",
           "description": "neokeil-debug 可执行文件路径（留空使用插件内置 bin/）"
+        },
+        "xhNeoKeil.fluxscopeUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:18080/",
+          "description": "VS Code 左侧 FluxScope 面板加载的本地服务地址"
+        },
+        "xhNeoKeil.studioPath": {
+          "type": "string",
+          "default": "",
+          "description": "X-HiBer-DebugStudio.exe 路径（用于从 VS Code 启动桌面工作台）"
         }
       }
+    },
+    "views": {
+      "debug": [
+        {
+          "id": "xhNeoKeil.watch",
+          "name": "NeoKeil 监视",
+          "type": "webview"
+        }
+      ]
     }
   },
   "scripts": {

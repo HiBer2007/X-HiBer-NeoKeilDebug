@@ -80,7 +80,7 @@ int main(int argc, char** argv)
         const std::string a = argv[i];
         if (a == "--version" || a == "-V")
         {
-            std::printf("xh-neokeil-debug 0.1.3\n");
+            std::printf("xh-neokeil-debug 0.1.4\n");
             return 0;
         }
         if (a == "--help" || a == "-h")
