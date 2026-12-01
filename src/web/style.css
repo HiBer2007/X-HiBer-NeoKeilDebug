@@ -174,3 +174,9 @@ html.dark .led.running { background: #22b14c; }
 .tree .row .del:hover { opacity: 1; }
 .toolbar label.rate { display: flex; align-items: center; gap: 4px; font-size: 12px; opacity: .9; }
 .toolbar label.rate select { padding: 2px 4px; }
+/* 窄面板下标签与按钮不竖排 */
+.tabs { flex-wrap: nowrap; overflow-x: auto; }
+.tab { white-space: nowrap; flex: 0 0 auto; }
+.toolbar button, .btn-row button, .panel h3, .statusbar { white-space: nowrap; }
+.left { flex: 0 0 300px; width: 300px; }
+.center { min-width: 0; }
