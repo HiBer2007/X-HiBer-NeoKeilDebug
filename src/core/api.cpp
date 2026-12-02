@@ -1131,6 +1131,7 @@ Json Api::call(const std::string& method, const Json& params)
         d["allow_halt"] = allow_run_halt_.load();
         st["watch"] = d;
         const bool dap = dap_cached_.load();
+        st["build"] = std::string(__DATE__) + " " + __TIME__;
         st["dap_available"] = dap;
         st["stlink_available"] = stlink_cached_.load();
         if (dap && !live_active_)
