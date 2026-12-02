@@ -16,6 +16,23 @@ import json
 import sys
 import time
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
+def clean_error(exc):
+    """把 Windows/pyusb 的本地编码错误消息尽量还原成可读 UTF-8。"""
+    text = str(exc)
+    for enc in ("latin-1", "cp1252"):
+        try:
+            return text.encode(enc).decode("gbk")
+        except Exception:
+            continue
+    return text
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -29,12 +46,16 @@ def main():
     try:
         from pyocd.core.helpers import ConnectHelper
     except Exception as e:  # noqa: BLE001
-        print(json.dumps({"error": "pyocd import failed: %s" % e}), flush=True)
+        print(json.dumps({"error": "pyocd import failed: " + clean_error(e)}, ensure_ascii=False), flush=True)
         return 2
 
     items = json.loads(args.items)
     opts = {"target_override": args.target, "frequency": args.frequency}
     try:
+        probes = ConnectHelper.get_all_connected_probes(blocking=False)
+        if not probes:
+            print(json.dumps({"error": "没有检测到调试探针（pyOCD）"}), flush=True)
+            return 3
         session = ConnectHelper.session_with_chosen_probe(
             unique_id=args.unique_id or None, options=opts
         )
@@ -43,7 +64,7 @@ def main():
         ap = target.aps[0]
         target.resume()
     except Exception as e:  # noqa: BLE001
-        print(json.dumps({"error": "connect failed: %s" % e}), flush=True)
+        print(json.dumps({"error": "connect failed: " + clean_error(e)}, ensure_ascii=False), flush=True)
         return 3
 
     print("READY", flush=True)

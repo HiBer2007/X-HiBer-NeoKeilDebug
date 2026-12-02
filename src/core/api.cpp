@@ -1,5 +1,9 @@
 #include "api.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "dap.hpp"
 #include "pyocd_bridge.inc"
 #include "elf.hpp"
@@ -91,15 +95,20 @@ std::string find_openocd()
             start = end + 1;
         }
     }
-    /* 常见安装位置 */
-    static const char* kCandidates[] = {
-        "D:\\Files\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
-        "C:\\Program Files\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
-    };
-    for (const char* c : kCandidates)
+    /* 常见安装位置：版本号可能变，按目录前缀扫描 */
+    static const char* kRoots[] = {"C:\\Program Files", "D:\\Files", "D:\\Program Files"};
+    for (const char* root : kRoots)
     {
         std::error_code ec;
-        if (std::filesystem::exists(c, ec)) return c;
+        if (!std::filesystem::exists(root, ec)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(root, ec))
+        {
+            if (!entry.is_directory()) continue;
+            const std::string name = entry.path().filename().string();
+            if (name.rfind("xpack-openocd-", 0) != 0) continue;
+            const auto exe = entry.path() / "bin" / "openocd.exe";
+            if (std::filesystem::exists(exe, ec)) return exe.string();
+        }
     }
     return "";
 }
@@ -219,6 +228,11 @@ Json watches_save(const Json& items)
     return out;
 }
 } // namespace
+namespace
+{
+std::string utf8_fix(std::string s);
+}
+
 namespace
 {
 std::string lower_copy(std::string s)
@@ -546,7 +560,7 @@ void Api::live_loop()
                     {
                         data["value"] = "";
                         one["ok"] = false;
-                        one["error"] = vals[i]["error"].as_string();
+                        one["error"] = utf8_fix(vals[i]["error"].as_string());
                         one["data"] = data;
                     }
                     arr.push_back(one);
@@ -642,6 +656,90 @@ std::string escape_cmd_arg(const std::string& s)
 }
 }  // namespace
 
+namespace
+{
+/* 外部进程（pyOCD/pyusb/Windows）的错误消息可能是 GBK 或 latin-1 乱码，
+ * 统一转成合法 UTF-8，避免客户端报 "Failed to decode cstring"。 */
+std::string utf8_fix(std::string s)
+{
+    if (s.empty()) return s;
+    auto valid_utf8 = [](const std::string& x) {
+        size_t i = 0;
+        while (i < x.size())
+        {
+            const unsigned char c = static_cast<unsigned char>(x[i]);
+            size_t extra = 0;
+            if (c < 0x80) extra = 0;
+            else if ((c & 0xE0) == 0xC0) extra = 1;
+            else if ((c & 0xF0) == 0xE0) extra = 2;
+            else if ((c & 0xF8) == 0xF0) extra = 3;
+            else return false;
+            if (i + extra >= x.size() + (extra == 0 ? 1 : 0)) return false;
+            for (size_t k = 1; k <= extra; ++k)
+            {
+                if ((static_cast<unsigned char>(x[i + k]) & 0xC0) != 0x80) return false;
+            }
+            i += extra + 1;
+        }
+        return true;
+    };
+    if (!valid_utf8(s))
+    {
+        wchar_t wbuf[2048];
+        const int n = MultiByteToWideChar(CP_ACP, 0, s.c_str(), static_cast<int>(s.size()),
+                                          wbuf, 2048);
+        if (n > 0)
+        {
+            char out[8192];
+            const int m = WideCharToMultiByte(CP_UTF8, 0, wbuf, n, out, sizeof(out) - 1,
+                                              nullptr, nullptr);
+            if (m > 0) return std::string(out, static_cast<size_t>(m));
+        }
+        std::string out;
+        for (unsigned char c : s) out.push_back(c < 0x80 ? static_cast<char>(c) : '?');
+        return out;
+    }
+    /* 合法 UTF-8 但可能是 GBK 被当成 latin-1 的乱码（典型：ÏµÍ³...） */
+    bool latinish = true;
+    for (unsigned char c : s)
+    {
+        if (c >= 0x80 && c <= 0xFF) continue;
+        if (c < 0x80) continue;
+        latinish = false;
+        break;
+    }
+    if (!latinish) return s;
+    std::string bytes;
+    for (size_t i = 0; i < s.size();)
+    {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80)
+        {
+            bytes.push_back(static_cast<char>(c));
+            ++i;
+            continue;
+        }
+        if ((c & 0xE0) == 0xC0 && i + 1 < s.size())
+        {
+            const unsigned int cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
+            if (cp <= 0xFF) bytes.push_back(static_cast<char>(cp));
+            else return s;
+            i += 2;
+            continue;
+        }
+        return s;
+    }
+    wchar_t wbuf[2048];
+    const int n = MultiByteToWideChar(936, 0, bytes.c_str(), static_cast<int>(bytes.size()),
+                                      wbuf, 2048);
+    if (n <= 0) return s;
+    char out[8192];
+    const int m = WideCharToMultiByte(CP_UTF8, 0, wbuf, n, out, sizeof(out) - 1, nullptr, nullptr);
+    if (m <= 0) return s;
+    return std::string(out, static_cast<size_t>(m));
+}
+}  // namespace
+
 bool Api::StartPyocdBridge(std::vector<LiveItem>& vec, const Json& params, std::string* error)
 {
     std::string python = (params.has("python") ? params["python"].as_string() : std::string("python"));
@@ -678,7 +776,7 @@ bool Api::StartPyocdBridge(std::vector<LiveItem>& vec, const Json& params, std::
         Json msg = Json::parse(line);
         if (msg.has("error"))
         {
-            if (error != nullptr) *error = msg["error"].as_string();
+            if (error != nullptr) *error = utf8_fix(msg["error"].as_string());
             proc->Terminate();
             proc->Wait();
             return false;
@@ -749,6 +847,13 @@ Json Api::live_start(const Json& params)
     const bool dap_ok = dap_cached_.load();
     const bool stlink_ok = stlink_cached_.load();
     const std::string want = (params.has("transport") ? params["transport"].as_string() : std::string("auto"));
+    if (!dap_ok && !stlink_ok && (want == "auto" || want == "dap" || want == "stlink"))
+    {
+        if (have_cfg_) session_->Start(last_cfg_, &err);
+        return jobj({{"ok", Json(false)},
+                     {"error", Json("没有检测到调试探针（CMSIS-DAP / ST-Link 都未连接），"
+                                    "实时观测不可用；请接好探针或改用普通监视")}});
+    }
     const bool force_pyocd = (want == "pyocd");
     const bool force_stlink = (want == "stlink");
     const bool use_pyocd = force_pyocd || (want == "auto" && !dap_ok && !stlink_ok);
