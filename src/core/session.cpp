@@ -5,6 +5,7 @@
 #include <functional>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <cctype>
 
 namespace xh::debug
@@ -131,6 +132,7 @@ bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
         return false;
     }
 
+    std::string server_log;
     if (!server_cmd.empty() && !target.empty())
     {
         server_ = std::make_unique<Process>();
@@ -139,6 +141,42 @@ bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
         {
             if (error != nullptr) *error = "start debug server failed: " + serr;
             return false;
+        }
+
+        /* 等服务器就绪：失败（找不到探针等）要立刻报错，
+         * 否则会一直等到 GDB 连接超时（实测 40s+）。 */
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        bool ready = false;
+        std::string& log_tail = server_log;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            std::string line;
+            if (server_->ReadLine(&line, 200))
+            {
+                if (log_tail.size() < 4000) log_tail += line + "\n";
+                if (line.find("Listening on port") != std::string::npos)
+                {
+                    ready = true;
+                    break;
+                }
+                if (line.find("Error:") != std::string::npos) break;
+            }
+            if (!server_->running()) break;
+        }
+        if (!ready)
+        {
+            const bool alive = server_->running();
+            if (!alive || log_tail.find("Error:") != std::string::npos)
+            {
+                server_->Terminate();
+                server_.reset();
+                if (error != nullptr)
+                {
+                    *error = "调试服务器启动失败";
+                    if (!log_tail.empty()) *error += ": " + log_tail;
+                }
+                return false;
+            }
         }
     }
 
@@ -176,21 +214,39 @@ bool DebugSession::Start(const SessionConfig& cfg, std::string* error)
         MiRecord r;
         std::string cerr;
         bool connected = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (std::chrono::steady_clock::now() < deadline)
         {
-            /* ST-LINK_gdbserver 连接 + halt 实测约 2.1 s；旧值 1500 ms 必然超时，
-             * 导致 ST-Link / OpenOCD 等远程目标永远连不上。 */
-            if (exec("-target-select " + target, &r, &cerr, 15000))
+            /* ST-LINK_gdbserver 连接 + halt 实测约 2.1 s；这里给 5 s 足够，
+             * 连不上（端口没监听）就快速失败，不再干等 40 s。 */
+            if (exec("-target-select " + target, &r, &cerr, 5000))
             {
                 connected = true;
+                break;
+            }
+            if (cerr.find("Connection timed out") != std::string::npos ||
+                cerr.find("Connection refused") != std::string::npos ||
+                cerr.find("No route to host") != std::string::npos)
+            {
                 break;
             }
             sleep_ms(200);
         }
         if (!connected)
         {
-            if (error != nullptr) *error = "target connect failed: " + cerr;
+            std::string detail = cerr;
+            if (server_)
+            {
+                std::string line;
+                while (server_->ReadLine(&line, 30)) server_log += line + "\n";
+                if (!server_->running()) detail += "；调试服务器已退出";
+            }
+            if (server_log.find("Error:") != std::string::npos)
+            {
+                const size_t pos = server_log.find("Error:");
+                detail += "；服务器输出: " + server_log.substr(pos, 300);
+            }
+            if (error != nullptr) *error = "target connect failed: " + detail;
             Stop();
             return false;
         }
